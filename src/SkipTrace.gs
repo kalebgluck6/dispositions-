@@ -397,21 +397,38 @@ function saveSkipTraceKey(key) {
 /** "Skip trace now": all buyers missing an email, or just the given ids. */
 function skipTraceNow(ids) {
   requireRole_('Rep');
-  return withLock_(function () {
+  // A button click is its own run: start the run clock so the batch stops safely before
+  // Google's 6-minute limit (anything not reached continues next click / next scheduled run).
+  _runStart = Date.now() - 60000;   // leave a minute of headroom for the page to get its answer
+  var props = PropertiesService.getScriptProperties();
+  var running = Number(props.getProperty('CONTACTS_RUNNING') || 0);
+  if (running && Date.now() - running < 7 * 60000) throw new Error('Skip tracing is already running (from the scheduled run or an earlier click). It finishes within a few minutes; emails appear as they are found.');
+  props.setProperty('CONTACTS_RUNNING', String(Date.now()));
+  try {
     var list = ids && ids.length ? ids : null;
     if (!skipProvider_() && !pxKey_()) throw new Error('Connect DealMachine, BatchData or Perplexity first (Skip Trace card).');
-    var r = skipProvider_() ? skipTraceRun_(list) : { status: 'off', traced: 0, emails: 0, phones: 0, note: '' };
+    var r = { status: 'off', traced: 0, emails: 0, phones: 0, note: '' };
+    if (skipProvider_()) {
+      try { r = skipTraceRun_(list); }
+      catch (e) { r = { status: 'error', traced: 0, emails: 0, phones: 0, note: 'Skip trace stopped: ' + String(e.message || e) }; }
+    }
     if (r.status === 'capped' && !pxKey_()) throw new Error(r.note);
     var w = { status: 'off', searched: 0, emails: 0, note: '' };
-    if (pxKey_()) w = webTraceRun_(list);
+    if (pxKey_() && runTimeLeft_() > 40000) {
+      try { w = webTraceRun_(list); }
+      catch (e) { w = { status: 'error', searched: 0, emails: 0, note: 'Web search stopped: ' + String(e.message || e) }; }
+    }
+    if (r.status === 'error' && (w.status === 'error' || w.status === 'off')) throw new Error(r.note + (w.status === 'error' ? ' ' + w.note : ''));
     if (r.status === 'capped' && w.status === 'capped') throw new Error(r.note + ' ' + w.note);
     r.webEmails = w.emails || 0;
     r.emails = (r.emails || 0) + r.webEmails;
     r.note = [r.note, w.note].filter(String).join(' · ');
     r.autoApproved = autoApproveSweep_();
     if (r.autoApproved) r.note += ' · ' + r.autoApproved + ' approved automatically';
+    r.left = skipTraceWaiting_();
+    if (r.left) r.note += ' · ' + r.left + ' still to go (click again, or the next morning / night run continues)';
     return { result: r, status: getIntakeStatus() };
-  });
+  } finally { props.deleteProperty('CONTACTS_RUNNING'); }
 }
 
 /** Saves an email / phone found by hand (free people-search lookup). */

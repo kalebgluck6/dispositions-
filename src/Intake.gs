@@ -547,9 +547,7 @@ function runIntakeSources_(sources, sendSummary) {
     } catch (e) { results.active = { status: 'error', note: String(e.message || e) }; }
   }
   flushIntake_(ctx);
-  try { results.skiptrace = skipTraceRun_(); } catch (e) { results.skiptrace = { status: 'error', note: String(e.message || e) }; }
-  try { results.websearch = webTraceRun_(); } catch (e) { results.websearch = { status: 'error', note: String(e.message || e) }; }
-  try { var ap = autoApproveSweep_(); results.autoApprove = { status: 'ok', added: ap, note: ap + ' buyers with an email approved automatically' }; } catch (e) { results.autoApprove = { status: 'error', note: String(e.message || e) }; }
+  if (!_deferContacts) contactPhase_(results);
   var added = ctx.adds.length + (ctx.reopened || 0);
   var stamp = new Date().toISOString();
   setSetting_('LAST_INTAKE_RUN', stamp);
@@ -562,7 +560,40 @@ function runIntakeSources_(sources, sendSummary) {
 
 /** Daily trigger entry point (also "Run now" in the app). */
 function runBuyerIntake() {
-  return withLock_(function () { return runIntakeSources_(Object.keys(INTAKE_SOURCES), true); });
+  // Finding buyers holds the spreadsheet lock (short); skip tracing and web search run after it is
+  // released, so approving, editing and saving never wait behind them.
+  _deferContacts = true;
+  if (!_runStart) _runStart = Date.now();
+  // Building the investor database only touches Drive: do it before taking the spreadsheet lock.
+  try { if (bool_(getSettings_().INTAKE_PORTFOLIO_ON)) pfEnsurePool_(Date.now() + Math.max(0, Math.min(150000, runTimeLeft_() - 150000))); } catch (e) { /* the source reports it */ }
+  var r;
+  try { r = withLock_(function () { return runIntakeSources_(Object.keys(INTAKE_SOURCES), true); }); }
+  finally { _deferContacts = false; }
+  contactPhase_(r.results);
+  setSetting_('LAST_INTAKE_RESULT', JSON.stringify(r.results));
+  return r;
+}
+
+var _deferContacts = false;
+
+/**
+ * Skip trace + web search + auto-approve. Runs without the spreadsheet lock (it only updates the
+ * contact columns of existing buyers); a separate "already running" flag stops two at once.
+ */
+function contactPhase_(results) {
+  var props = PropertiesService.getScriptProperties();
+  var started = Number(props.getProperty('CONTACTS_RUNNING') || 0);
+  if (started && Date.now() - started < 7 * 60000) {
+    results.skiptrace = { status: 'ok', note: 'Skip tracing is already running from another run; it continues there.' };
+    return false;
+  }
+  props.setProperty('CONTACTS_RUNNING', String(Date.now()));
+  try {
+    try { results.skiptrace = skipTraceRun_(); } catch (e) { results.skiptrace = { status: 'error', note: String(e.message || e) }; }
+    try { results.websearch = webTraceRun_(); } catch (e) { results.websearch = { status: 'error', note: String(e.message || e) }; }
+    try { var ap = autoApproveSweep_(); results.autoApprove = { status: 'ok', added: ap, note: ap + ' buyers with an email approved automatically' }; } catch (e) { results.autoApprove = { status: 'error', note: String(e.message || e) }; }
+  } finally { props.deleteProperty('CONTACTS_RUNNING'); }
+  return true;
 }
 
 function sendIntakeSummary_(adds) {

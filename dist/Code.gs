@@ -705,7 +705,10 @@ function withLock_(fn) {
     try { return fn(); } finally { _lockDepth--; }
   }
   _lock = LockService.getScriptLock();
-  _lock.waitLock(30000);
+  if (!_lock.tryLock(60000)) {
+    _lock = null;
+    throw new Error('The app is busy saving the latest buyer search. Please try again in a minute.');
+  }
   _lockDepth = 1;
   try { return fn(); } finally { _lockDepth = 0; _lock.releaseLock(); }
 }
@@ -4421,9 +4424,7 @@ function runIntakeSources_(sources, sendSummary) {
     } catch (e) { results.active = { status: 'error', note: String(e.message || e) }; }
   }
   flushIntake_(ctx);
-  try { results.skiptrace = skipTraceRun_(); } catch (e) { results.skiptrace = { status: 'error', note: String(e.message || e) }; }
-  try { results.websearch = webTraceRun_(); } catch (e) { results.websearch = { status: 'error', note: String(e.message || e) }; }
-  try { var ap = autoApproveSweep_(); results.autoApprove = { status: 'ok', added: ap, note: ap + ' buyers with an email approved automatically' }; } catch (e) { results.autoApprove = { status: 'error', note: String(e.message || e) }; }
+  if (!_deferContacts) contactPhase_(results);
   var added = ctx.adds.length + (ctx.reopened || 0);
   var stamp = new Date().toISOString();
   setSetting_('LAST_INTAKE_RUN', stamp);
@@ -4436,7 +4437,40 @@ function runIntakeSources_(sources, sendSummary) {
 
 /** Daily trigger entry point (also "Run now" in the app). */
 function runBuyerIntake() {
-  return withLock_(function () { return runIntakeSources_(Object.keys(INTAKE_SOURCES), true); });
+  // Finding buyers holds the spreadsheet lock (short); skip tracing and web search run after it is
+  // released, so approving, editing and saving never wait behind them.
+  _deferContacts = true;
+  if (!_runStart) _runStart = Date.now();
+  // Building the investor database only touches Drive: do it before taking the spreadsheet lock.
+  try { if (bool_(getSettings_().INTAKE_PORTFOLIO_ON)) pfEnsurePool_(Date.now() + Math.max(0, Math.min(150000, runTimeLeft_() - 150000))); } catch (e) { /* the source reports it */ }
+  var r;
+  try { r = withLock_(function () { return runIntakeSources_(Object.keys(INTAKE_SOURCES), true); }); }
+  finally { _deferContacts = false; }
+  contactPhase_(r.results);
+  setSetting_('LAST_INTAKE_RESULT', JSON.stringify(r.results));
+  return r;
+}
+
+var _deferContacts = false;
+
+/**
+ * Skip trace + web search + auto-approve. Runs without the spreadsheet lock (it only updates the
+ * contact columns of existing buyers); a separate "already running" flag stops two at once.
+ */
+function contactPhase_(results) {
+  var props = PropertiesService.getScriptProperties();
+  var started = Number(props.getProperty('CONTACTS_RUNNING') || 0);
+  if (started && Date.now() - started < 7 * 60000) {
+    results.skiptrace = { status: 'ok', note: 'Skip tracing is already running from another run; it continues there.' };
+    return false;
+  }
+  props.setProperty('CONTACTS_RUNNING', String(Date.now()));
+  try {
+    try { results.skiptrace = skipTraceRun_(); } catch (e) { results.skiptrace = { status: 'error', note: String(e.message || e) }; }
+    try { results.websearch = webTraceRun_(); } catch (e) { results.websearch = { status: 'error', note: String(e.message || e) }; }
+    try { var ap = autoApproveSweep_(); results.autoApprove = { status: 'ok', added: ap, note: ap + ' buyers with an email approved automatically' }; } catch (e) { results.autoApprove = { status: 'error', note: String(e.message || e) }; }
+  } finally { props.deleteProperty('CONTACTS_RUNNING'); }
+  return true;
 }
 
 function sendIntakeSummary_(adds) {
@@ -5419,7 +5453,7 @@ function watchAreas_() {
 
 /** Intake runner: works through every chosen area within a time budget; continues later if needed. */
 function watchLeads_(ctx, budgetMs) {
-  var s = getSettings_(), deadline = Date.now() + (budgetMs || 150000), notes = [], pending = false;
+  var s = getSettings_(), deadline = Date.now() + (budgetMs || 90000), notes = [], pending = false;
   _hrVersions = null;
   watchAreas_().forEach(function (src) {
     if (Date.now() > deadline) { pending = true; return; }
@@ -5445,20 +5479,17 @@ function scheduleOwnerWatch_() {
 function runOwnerWatch() {
   deleteTriggers_('runOwnerWatch');
   if (!_runStart) _runStart = Date.now();
-  return withLock_(function () {
+  var out = withLock_(function () {
     var ctx = intakeCtx_();
     ctx.cur = { added: 0, updated: 0, duplicate: 0, skipped: 0 };
-    var note = watchLeads_(ctx, 270000);
+    var note = watchLeads_(ctx, 90000);   // short turns: the scan continues in the next one
     ledgerMinBuysUpdate_();
     ledgerPromote_(ctx);
     flushIntake_(ctx);
-    if (ctx.adds.length) {
-      try { skipTraceRun_(); } catch (e) { /* retried on the next intake run */ }
-      try { webTraceRun_(); } catch (e) { /* retried on the next intake run */ }
-      try { autoApproveSweep_(); } catch (e) { /* next run */ }
-    }
     return { note: note, added: ctx.adds.length };
   });
+  if (out && out.added) contactPhase_({});
+  return out;
 }
 
 function watchStatus_() {
@@ -6725,21 +6756,38 @@ function saveSkipTraceKey(key) {
 /** "Skip trace now": all buyers missing an email, or just the given ids. */
 function skipTraceNow(ids) {
   requireRole_('Rep');
-  return withLock_(function () {
+  // A button click is its own run: start the run clock so the batch stops safely before
+  // Google's 6-minute limit (anything not reached continues next click / next scheduled run).
+  _runStart = Date.now() - 60000;   // leave a minute of headroom for the page to get its answer
+  var props = PropertiesService.getScriptProperties();
+  var running = Number(props.getProperty('CONTACTS_RUNNING') || 0);
+  if (running && Date.now() - running < 7 * 60000) throw new Error('Skip tracing is already running (from the scheduled run or an earlier click). It finishes within a few minutes; emails appear as they are found.');
+  props.setProperty('CONTACTS_RUNNING', String(Date.now()));
+  try {
     var list = ids && ids.length ? ids : null;
     if (!skipProvider_() && !pxKey_()) throw new Error('Connect DealMachine, BatchData or Perplexity first (Skip Trace card).');
-    var r = skipProvider_() ? skipTraceRun_(list) : { status: 'off', traced: 0, emails: 0, phones: 0, note: '' };
+    var r = { status: 'off', traced: 0, emails: 0, phones: 0, note: '' };
+    if (skipProvider_()) {
+      try { r = skipTraceRun_(list); }
+      catch (e) { r = { status: 'error', traced: 0, emails: 0, phones: 0, note: 'Skip trace stopped: ' + String(e.message || e) }; }
+    }
     if (r.status === 'capped' && !pxKey_()) throw new Error(r.note);
     var w = { status: 'off', searched: 0, emails: 0, note: '' };
-    if (pxKey_()) w = webTraceRun_(list);
+    if (pxKey_() && runTimeLeft_() > 40000) {
+      try { w = webTraceRun_(list); }
+      catch (e) { w = { status: 'error', searched: 0, emails: 0, note: 'Web search stopped: ' + String(e.message || e) }; }
+    }
+    if (r.status === 'error' && (w.status === 'error' || w.status === 'off')) throw new Error(r.note + (w.status === 'error' ? ' ' + w.note : ''));
     if (r.status === 'capped' && w.status === 'capped') throw new Error(r.note + ' ' + w.note);
     r.webEmails = w.emails || 0;
     r.emails = (r.emails || 0) + r.webEmails;
     r.note = [r.note, w.note].filter(String).join(' · ');
     r.autoApproved = autoApproveSweep_();
     if (r.autoApproved) r.note += ' · ' + r.autoApproved + ' approved automatically';
+    r.left = skipTraceWaiting_();
+    if (r.left) r.note += ' · ' + r.left + ' still to go (click again, or the next morning / night run continues)';
     return { result: r, status: getIntakeStatus() };
-  });
+  } finally { props.deleteProperty('CONTACTS_RUNNING'); }
 }
 
 /** Saves an email / phone found by hand (free people-search lookup). */

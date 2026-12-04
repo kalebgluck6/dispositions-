@@ -262,7 +262,10 @@ function withLock_(fn) {
     try { return fn(); } finally { _lockDepth--; }
   }
   _lock = LockService.getScriptLock();
-  _lock.waitLock(30000);
+  if (!_lock.tryLock(60000)) {
+    _lock = null;
+    throw new Error('The app is busy saving the latest buyer search. Please try again in a minute.');
+  }
   _lockDepth = 1;
   try { return fn(); } finally { _lockDepth = 0; _lock.releaseLock(); }
 }

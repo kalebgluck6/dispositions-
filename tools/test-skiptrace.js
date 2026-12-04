@@ -256,6 +256,24 @@ step('Perplexity web search: only emails printed on a real page that names the b
   assert(!M.isLocked());
 });
 
+step('"Skip trace all" works while a scheduled run holds the spreadsheet lock (no Lock Timeout)', () => {
+  const lock = g.LockService.getScriptLock();
+  assert(lock.tryLock(1), 'simulate a scheduled run holding the lock');
+  try {
+    const r = g.skipTraceNow([]);   // must not wait for the lock
+    assert(r && r.result, JSON.stringify(r));
+  } finally { lock.releaseLock(); }
+  // two skip traces never run at once: the second gets a plain message
+  g.PropertiesService.getScriptProperties().setProperty('CONTACTS_RUNNING', String(Date.now()));
+  assert.throws(() => g.skipTraceNow([]), /already running/);
+  g.PropertiesService.getScriptProperties().deleteProperty('CONTACTS_RUNNING');
+  // anything else that needs the lock while it is busy gets a friendly message, not "Lock Timeout"
+  assert(lock.tryLock(1));
+  try { assert.throws(() => g.saveInvestor({ company: 'Busy LLC', email: 'a@busy.com' }), /busy saving the latest buyer search/); }
+  finally { lock.releaseLock(); }
+  assert(!M.isLocked());
+});
+
 step('address parsing', () => {
   assert.strictEqual(JSON.stringify(g.parseAddress_('00103 Pearl St, Elizabeth City, NC 27909-1234')), JSON.stringify({ street: '00103 Pearl St', city: 'Elizabeth City', state: 'NC', zip: '27909' }));
   assert.strictEqual(JSON.stringify(g.parseAddress_('5 Elm St, Isle Of Wight County, VA')), JSON.stringify({ street: '5 Elm St', county: 'Isle Of Wight', state: 'VA' }));

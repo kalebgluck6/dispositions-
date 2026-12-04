@@ -280,7 +280,7 @@ function watchAreas_() {
 
 /** Intake runner: works through every chosen area within a time budget; continues later if needed. */
 function watchLeads_(ctx, budgetMs) {
-  var s = getSettings_(), deadline = Date.now() + (budgetMs || 150000), notes = [], pending = false;
+  var s = getSettings_(), deadline = Date.now() + (budgetMs || 90000), notes = [], pending = false;
   _hrVersions = null;
   watchAreas_().forEach(function (src) {
     if (Date.now() > deadline) { pending = true; return; }
@@ -306,20 +306,17 @@ function scheduleOwnerWatch_() {
 function runOwnerWatch() {
   deleteTriggers_('runOwnerWatch');
   if (!_runStart) _runStart = Date.now();
-  return withLock_(function () {
+  var out = withLock_(function () {
     var ctx = intakeCtx_();
     ctx.cur = { added: 0, updated: 0, duplicate: 0, skipped: 0 };
-    var note = watchLeads_(ctx, 270000);
+    var note = watchLeads_(ctx, 90000);   // short turns: the scan continues in the next one
     ledgerMinBuysUpdate_();
     ledgerPromote_(ctx);
     flushIntake_(ctx);
-    if (ctx.adds.length) {
-      try { skipTraceRun_(); } catch (e) { /* retried on the next intake run */ }
-      try { webTraceRun_(); } catch (e) { /* retried on the next intake run */ }
-      try { autoApproveSweep_(); } catch (e) { /* next run */ }
-    }
     return { note: note, added: ctx.adds.length };
   });
+  if (out && out.added) contactPhase_({});
+  return out;
 }
 
 function watchStatus_() {
