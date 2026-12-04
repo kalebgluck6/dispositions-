@@ -57,6 +57,7 @@ function setup() {
   _ss = null;
   ensureSettings_();
   ledgerMinBuysUpdate_();
+  portfolioDefaultsUpdate_();
   [SHEET.INVESTORS, SHEET.DEALS, SHEET.JOBS, SHEET.LOG, SHEET.RESPONSES, SHEET.INTAKE, SHEET.OFFERS, SHEET.FOLLOWUPS, SHEET.LEDGER].forEach(function (n) { getSheet_(n); });
   var book = ss_();
   var blank = book.getSheetByName('Sheet1');

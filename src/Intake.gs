@@ -521,6 +521,7 @@ function intakeRunner_(k) {
 /** Caller must hold the lock (or use runBuyerIntake). */
 function runIntakeSources_(sources, sendSummary) {
   if (!_runStart) _runStart = Date.now();
+  try { portfolioDefaultsUpdate_(); } catch (e) { /* settings update is best-effort */ }
   var s = getSettings_();
   var ctx = intakeCtx_();
   var results = {};

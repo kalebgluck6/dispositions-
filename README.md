@@ -348,14 +348,20 @@ How it runs and what it costs:
 * BatchData only charges for matches. You set **Max buyers per run** and a **Monthly match limit**, and the card shows how many matches you've used this month.
 * By default, approved (Active) buyers missing an email are also skip traced. You can turn that off on the card.
 
-### Investor Database (landlords & short-term rental operators)
-On by default in **New Buyers → Investor Database**. It builds a list of every serious landlord and short-term rental operator in your markets from free public property records, and adds them in batches every morning and night.
-* **Rental owners:** owners of 3+ rental properties (companies) or 6+ (individuals) in Norfolk, Virginia Beach, Portsmouth, Suffolk, Newport News, Isle of Wight, Williamsburg, James City, Gloucester, York, Richmond and northeast NC.
+### Investor Database (landlords, short-term rental operators, recent buyers)
+On by default in **New Buyers → Investor Database**. It builds a database of every serious investor in your markets from free public property records:
+* **Rental owners:** companies with 2+ rental properties and individuals with 4+, in Norfolk, Virginia Beach, Portsmouth, Suffolk, Newport News, Isle of Wight, Williamsburg, James City, Gloucester, York, Richmond and northeast NC.
+* **Recent buyers:** companies that bought in Norfolk or York County in the last 2 years, and individuals with 2+ purchases.
 * **Short-term rentals:** Virginia Beach short-term rental license holders.
-* **Left out:** government, banks, nonprofits, HOAs, timeshares, apartment complexes and home builders.
-* **Size and pace:** about 3,000 investors (December 2026). It adds the best investors first, 200 per run by default; change this under **Added each run**. Anyone already in your list is skipped, and nobody is added twice.
-* **Refresh:** the database rebuilds weekly to pick up new owners. Once everyone has been added, each run adds only owners who are new since the last refresh.
-* **Contacts:** these buyers have no email until skip tracing fills it in. DealMachine and Perplexity do that automatically after each run, within your limits.
+* **Left out:** government, banks, nonprofits, HOAs, timeshares, apartment complexes, iBuyers and home builders.
+
+About 7,300 investors as of December 2026.
+* **Every morning and night:** each run adds the next 500, best first. Change this under **Added each run**, up to 1,000.
+* **On demand:** **Pull 500 buyers now** at the top of New Buyers, or **Pull buyers now** on the card with any number up to 1,000, adds a batch right away. Their emails are filled in on the next scheduled run.
+* **No duplicates:** nobody is added twice, and anyone already in your list is skipped.
+* **Weekly refresh:** the database rebuilds weekly to pick up new owners and buyers. Once everyone has been added, pulls add only investors who are new since the last refresh.
+
+**Approving and rejecting** in New Buyers is instant. The row updates right away, the save runs in the background, and repeated clicks are ignored. New Buyers shows 100 at a time; use **Show 100 more** for the rest.
 
 ### Free public records: Hampton Roads, Richmond & NE North Carolina
 Turned on by default in **New Buyers → Public Records**.

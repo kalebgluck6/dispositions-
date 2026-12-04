@@ -393,8 +393,8 @@ var DEFAULT_SETTINGS = [
   ['SKIPTRACE_MAX_PER_RUN', '100', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
   ['INTAKE_PORTFOLIO_ON', 'TRUE', 'Investor database: add portfolio landlords and short-term rental operators from public records every run.'],
-  ['INTAKE_PORTFOLIO_PER_RUN', '200', 'How many investors from the database are added each run.'],
-  ['INTAKE_PORTFOLIO_MIN', '3', 'Companies must own at least this many residential properties (individuals twice as many).'],
+  ['INTAKE_PORTFOLIO_PER_RUN', '500', 'How many investors from the database are added each run.'],
+  ['INTAKE_PORTFOLIO_MIN', '2', 'Companies must own at least this many residential properties (individuals twice as many, at least 4). Companies that bought in the last 2 years are always included.'],
   ['SKIPTRACE_WEB_ON', 'TRUE', 'Search the web (Perplexity) for buyers still missing an email after skip tracing (needs a Perplexity API key).'],
   ['SKIPTRACE_WEB_MONTHLY_CAP', '1000', 'Most Perplexity web searches per month (about $5 per 1,000). 0 = no limit.'],
   ['SKIPTRACE_ACTIVE_TOO', 'TRUE', 'Also skip trace approved (Active) buyers that are missing an email, not just new buyers.'],
@@ -1008,6 +1008,47 @@ function getInvestorHistory(investorId) {
   var responses = readTable_(SHEET.RESPONSES).rows
     .filter(function (r) { return r.investorId === investorId; });
   return toClient_({ sends: sends.reverse(), responses: responses.reverse() });
+}
+
+/**
+ * Fast approve / reject for New Buyers. Reads and writes only the ID, Email, Status, Tier and
+ * Updated columns (one read and one write per column, any number of buyers) and returns just
+ * what changed, so the page never reloads the whole investor list. If a scheduled run holds the
+ * lock it waits a few seconds at most: these column writes don't collide with what a run changes.
+ */
+function reviewBuyers(ids, status, tier) {
+  requireRole_('Rep');
+  if (['Active', 'Inactive', PENDING_REVIEW].indexOf(status) === -1) throw new Error('Unknown status.');
+  var lock = LockService.getScriptLock(), locked = false;
+  try { locked = lock.tryLock(8000); } catch (e) { locked = false; }
+  try {
+    var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
+    var col = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };
+    var cId = col('id'), cEmail = col('email'), cStatus = col('status'), cTier = col('tier'), cUpd = col('updated');
+    if (last < 2 || cId < 1 || cStatus < 1) return { updated: 0, skippedNoEmail: [], changed: [] };
+    var n = last - 1;
+    var idv = sh.getRange(2, cId, n, 1).getValues(), em = sh.getRange(2, cEmail, n, 1).getValues();
+    var st = sh.getRange(2, cStatus, n, 1).getValues();
+    var tr = cTier > 0 && tier ? sh.getRange(2, cTier, n, 1).getValues() : null;
+    var up = cUpd > 0 ? sh.getRange(2, cUpd, n, 1).getValues() : null;
+    var want = {}; (ids || []).forEach(function (id) { want[id] = true; });
+    var changed = [], noEmail = [], now = new Date();
+    for (var i = 0; i < n; i++) {
+      var id = String(idv[i][0]);
+      if (!want[id]) continue;
+      if (status === 'Active' && !isEmail_(em[i][0])) { noEmail.push(id); continue; }
+      st[i][0] = status;
+      if (tr) tr[i][0] = tier;
+      if (up) up[i][0] = now;
+      changed.push({ id: id, status: status, tier: tr ? tier : undefined });
+    }
+    if (changed.length) {
+      sh.getRange(2, cStatus, n, 1).setValues(st);
+      if (tr) sh.getRange(2, cTier, n, 1).setValues(tr);
+      if (up) sh.getRange(2, cUpd, n, 1).setValues(up);
+    }
+    return { updated: changed.length, skippedNoEmail: noEmail, changed: changed };
+  } finally { if (locked) lock.releaseLock(); }
 }
 
 
@@ -2868,6 +2909,7 @@ function setup() {
   _ss = null;
   ensureSettings_();
   ledgerMinBuysUpdate_();
+  portfolioDefaultsUpdate_();
   [SHEET.INVESTORS, SHEET.DEALS, SHEET.JOBS, SHEET.LOG, SHEET.RESPONSES, SHEET.INTAKE, SHEET.OFFERS, SHEET.FOLLOWUPS, SHEET.LEDGER].forEach(function (n) { getSheet_(n); });
   var book = ss_();
   var blank = book.getSheetByName('Sheet1');
@@ -4316,6 +4358,7 @@ function intakeRunner_(k) {
 /** Caller must hold the lock (or use runBuyerIntake). */
 function runIntakeSources_(sources, sendSummary) {
   if (!_runStart) _runStart = Date.now();
+  try { portfolioDefaultsUpdate_(); } catch (e) { /* settings update is best-effort */ }
   var s = getSettings_();
   var ctx = intakeCtx_();
   var results = {};
@@ -5424,8 +5467,11 @@ var PF_STEPS = [
   { key: 'norfolk', label: 'Norfolk', kind: 'norfolk' },
   { key: 'richmond', label: 'Richmond', kind: 'richmond' },
   { key: 'nc', label: 'Northeast NC', kind: 'nc' },
-  { key: 'vbstr', label: 'Virginia Beach short-term rentals', kind: 'vbstr' }
+  { key: 'vbstr', label: 'Virginia Beach short-term rentals', kind: 'vbstr' },
+  { key: 'nfkbuyers', label: 'Norfolk recent buyers', kind: 'nfkbuyers' },
+  { key: 'yorkbuyers', label: 'York County recent buyers', kind: 'yorkbuyers' }
 ];
+var PF_BUYER_DAYS = 730;   // recent buyers: purchases in the last 2 years
 var PF_NC_COUNTIES = { '37139': 'Elizabeth City', '37029': 'Camden', '37053': 'Currituck', '37143': 'Hertford', '37041': 'Edenton' };
 var PF_VB_STR_URL = 'https://services2.arcgis.com/CyVvlIiUfRBmMQuu/arcgis/rest/services/Short_Term_Rental_Business_Licesnse/FeatureServer/0';
 
@@ -5446,15 +5492,38 @@ function pfState_() { try { return JSON.parse(PropertiesService.getScriptPropert
 function pfSave_(st) { PropertiesService.getScriptProperties().setProperty('PF_STATE', JSON.stringify(st)); }
 
 /** Group-by-owner query on an ArcGIS layer: owners with at least `min` parcels. */
-function pfArcGroups_(url, where, fields, countField, valueField) {
+function pfArcGroups_(url, where, fields, countField, valueField, minCount, extraStats) {
   var stats = [{ statisticType: 'count', onStatisticField: countField, outStatisticFieldName: 'n' }];
   if (valueField) stats.push({ statisticType: 'avg', onStatisticField: valueField, outStatisticFieldName: 'avgv' });
-  var r = arcQuery_(url, { where: where, groupByFieldsForStatistics: fields.join(','), outStatistics: JSON.stringify(stats), having: 'COUNT(' + countField + ') >= 3', orderByFields: 'n DESC' });
-  return (r.features || []).map(function (f) {
-    var a = f.attributes, o = {};
-    Object.keys(a).forEach(function (k) { o[k.toLowerCase()] = a[k]; });
-    return o;
-  });
+  (extraStats || []).forEach(function (x) { stats.push(x); });
+  var nameField = fields[0], out = [], seen = {};
+  var run = function (w) {
+    var r = arcQuery_(url, { where: w, groupByFieldsForStatistics: fields.join(','), outStatistics: JSON.stringify(stats),
+      having: 'COUNT(' + countField + ') >= ' + (minCount || 2), orderByFields: 'n DESC' });
+    return r;
+  };
+  // These servers ignore "next page" on summary queries and stop at their record limit, so a big
+  // area is asked for in alphabetical slices of owner names, split further only when still too big.
+  var slice = function (lo, hi, depth) {
+    var w = where + (lo ? " AND UPPER(" + nameField + ") >= '" + lo + "'" : '') + (hi ? " AND UPPER(" + nameField + ") < '" + hi + "'" : '');
+    var r = run(w);
+    if (r.exceededTransferLimit && depth < 2) {
+      var letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+      var bounds = depth === 0 ? [''].concat(letters) : letters.map(function (c) { return lo + c; });
+      bounds.forEach(function (b, i) { slice(depth === 0 ? b : (i === 0 ? lo : b), i + 1 < bounds.length ? bounds[i + 1] : hi, depth + 1); });
+      return;
+    }
+    (r.features || []).forEach(function (x) {
+      var a = x.attributes, o = {};
+      Object.keys(a).forEach(function (k) { o[k.toLowerCase()] = a[k]; });
+      var key = fields.map(function (f) { return String(o[f.toLowerCase()] || ''); }).join('|');
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(o);
+    });
+  };
+  slice('', '', 0);
+  return out;
 }
 
 /** Runs one pool-building step; returns rows { name, mailing, n, avgv, city, str, ex }. */
@@ -5481,10 +5550,28 @@ function pfStep_(step) {
     var url = 'https://data.norfolk.gov/resource/' + norfolkDataset_() + '.json?' + [
       '$select=' + encodeURIComponent('owner,count(parcel_id) as n,avg(current_total_value) as avgv'),
       '$where=' + encodeURIComponent("property_use in ('Single Family - Detached','Single Family - Attached','Condominium','Duplex','Triplex','Fourplex','Apartment','Residential')"),
-      '$group=owner', '$having=' + encodeURIComponent('count(parcel_id) >= 3'), '$order=' + encodeURIComponent('n DESC'), '$limit=20000'].join('&');
+      '$group=owner', '$having=' + encodeURIComponent('count(parcel_id) >= 2'), '$order=' + encodeURIComponent('n DESC'), '$limit=20000'].join('&');
     var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) throw new Error('Norfolk open data unavailable (' + res.getResponseCode() + ').');
     return JSON.parse(res.getContentText()).map(function (a) { return { name: a.owner, mailing: '', n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: 'Norfolk' }; });
+  }
+  if (step.kind === 'nfkbuyers') {
+    var since = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
+    var u2 = 'https://data.norfolk.gov/resource/' + norfolkDataset_() + '.json?' + [
+      '$select=' + encodeURIComponent('owner,count(parcel_id) as n,max(transfer_date) as last'),
+      '$where=' + encodeURIComponent("transfer_date >= '" + since + "' AND consideration >= 15000"),
+      '$group=owner', '$order=' + encodeURIComponent('n DESC'), '$limit=50000'].join('&');
+    var r2 = UrlFetchApp.fetch(u2, { muteHttpExceptions: true });
+    if (r2.getResponseCode() !== 200) throw new Error('Norfolk open data unavailable (' + r2.getResponseCode() + ').');
+    return JSON.parse(r2.getContentText()).map(function (a) { return { name: a.owner, mailing: '', buys: Number(a.n) || 0, last: String(a.last || '').slice(0, 10), city: 'Norfolk' }; });
+  }
+  if (step.kind === 'yorkbuyers') {
+    var yk = WATCH_SOURCES.filter(function (w) { return w.key === 'york'; })[0];
+    var since2 = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
+    return pfArcGroups_(yk.url, "transferDate >= DATE '" + since2 + "' AND consideration >= 15000", ['ownerName', 'ownerAddress1', 'ownerCity', 'ownerState', 'ownerZip'], 'OBJECTID', '', 1,
+      [{ statisticType: 'max', onStatisticField: 'transferDate', outStatisticFieldName: 'last' }]).map(function (a) {
+      return { name: a.ownername, mailing: mailing_(a.owneraddress1, a.ownercity, a.ownerstate, a.ownerzip), buys: Number(a.n) || 0, last: a.last ? fmtDate_(new Date(a.last), 'yyyy-MM-dd') : '', city: 'Yorktown' };
+    });
   }
   if (step.kind === 'vbstr') {
     var rows = [], last = 0;
@@ -5522,7 +5609,15 @@ function pfMerge_(pool, rows) {
     if (pfExcluded_(name)) return;
     if (r.avgv && r.avgv > 1500000) return;   // apartment complexes and commercial owners
     var k = normKey_(name);
-    var p = pool[k] || (pool[k] = { name: name, mailing: '', n: 0, str: 0, cities: {}, ex: [], avgv: 0, vn: 0 });
+    var p = pool[k] || (pool[k] = { name: name, mailing: '', n: 0, str: 0, buys: 0, last: '', cities: {}, ex: [], avgv: 0, vn: 0 });
+    if (r.buys) {
+      // a company buying in the last 2 years is an investor; an individual needs 2+ purchases
+      if (!isCompany_(name) && r.buys < 2) { if (!p.n && !p.str && !p.buys) delete pool[k]; return; }
+      p.buys = (p.buys || 0) + r.buys; if (!p.cities[r.city]) p.cities[r.city] = 0;
+      if (r.last && r.last > (p.last || '')) p.last = r.last;
+      if (!p.mailing && r.mailing) p.mailing = r.mailing;
+      return;
+    }
     if (!p.mailing && r.mailing) p.mailing = r.mailing;
     if (r.n) { p.n += r.n; p.cities[r.city] = (p.cities[r.city] || 0) + r.n; }
     if (r.avgv && r.n) { p.avgv = (p.avgv * p.vn + r.avgv * r.n) / (p.vn + r.n); p.vn += r.n; }
@@ -5548,12 +5643,12 @@ function pfEnsurePool_(deadlineMs) {
     catch (e) { st.errors = (st.errors || []).concat([step.label + ': ' + String(e.message || e)]).slice(-6); }
     work.step++;
   }
-  var minCo = Math.max(1, parseInt(getSettings_().INTAKE_PORTFOLIO_MIN, 10) || 3);
-  var list = Object.keys(work.pool).map(function (k) { var p = work.pool[k]; p.key = k; return p; }).filter(function (p) {
+  var minCo = Math.max(1, parseInt(getSettings_().INTAKE_PORTFOLIO_MIN, 10) || 2);
+  var list = Object.keys(work.pool).map(function (k) { var p = work.pool[k]; p.key = k; p.buys = p.buys || 0; return p; }).filter(function (p) {
     var co = isCompany_(p.name);
-    return p.n >= (co ? minCo : minCo * 2) || p.str >= (co ? 1 : 2);
+    return p.n >= (co ? minCo : Math.max(4, minCo * 2)) || p.str >= (co ? 1 : 2) || p.buys >= (co ? 1 : 2);
   });
-  list.forEach(function (p) { p.score = Math.min(p.n, 60) / 3 + p.str * 2 + (isCompany_(p.name) ? 2 : 0); });
+  list.forEach(function (p) { p.score = Math.min(p.n, 60) / 3 + p.str * 2 + Math.min(p.buys, 20) * 1.5 + (isCompany_(p.name) ? 2 : 0); });
   list.sort(function (a, b) { return b.score - a.score || (a.name < b.name ? -1 : 1); });
   st.poolId = writeJsonFile_(st.poolId, 'investor-database.json', list);
   st.size = list.length; st.builtAt = Date.now(); st.building = false; st.cursor = 0;
@@ -5573,8 +5668,10 @@ function pfLead_(p) {
   var catList = [];
   if (p.n) catList.push(pick(/hold|rental|landlord/i, 'Buy & Hold'));
   if (p.str) catList.push(pick(/short/i, 'Short-Term Rental'));
+  if (p.buys && p.n < 3 && !p.str) catList.push(pick(/flip/i, 'Fix & Flip'));
   var why = [];
   if (p.n) why.push('Rental portfolio: owns ' + p.n + ' residential properties (' + cities.filter(function (c) { return p.cities[c]; }).map(function (c) { return c + ' ' + p.cities[c]; }).join(', ') + ')');
+  if (p.buys) why.push('Bought ' + p.buys + ' propert' + (p.buys === 1 ? 'y' : 'ies') + ' in the last 2 years' + (p.last ? ' (latest ' + fmtDate_(asDate_(p.last) || new Date(p.last), 'MMM yyyy') + ')' : ''));
   if (p.str) why.push(p.str + ' short-term rental' + (p.str === 1 ? '' : 's') + (p.ex.length ? ' (' + p.ex.join('; ') + ')' : ''));
   var avg = Math.round(p.avgv || 0);
   return {
@@ -5587,9 +5684,9 @@ function pfLead_(p) {
 }
 
 /** Intake source: adds the next batch of investors from the pool. */
-function portfolioLeads_(ctx) {
+function portfolioLeads_(ctx, howMany) {
   var s = getSettings_();
-  var perRun = Math.max(1, Math.min(1000, parseInt(s.INTAKE_PORTFOLIO_PER_RUN, 10) || 200));
+  var perRun = Math.max(1, Math.min(1000, howMany || parseInt(s.INTAKE_PORTFOLIO_PER_RUN, 10) || 500));
   // leave time for skip tracing after this source; a build that doesn't fit continues next run
   var ready = pfEnsurePool_(Date.now() + Math.max(0, Math.min(150000, runTimeLeft_() - 150000)));
   var st = pfState_();
@@ -5621,6 +5718,37 @@ function rebuildInvestorDatabase() {
   var st = pfState_();
   st.builtAt = 0; pfSave_(st);
   return getIntakeStatus();
+}
+
+/**
+ * "Pull buyers now": adds up to `howMany` investors from the database right away, without waiting
+ * for the morning / night run. Fast: it only adds buyers (skip tracing happens on the next run).
+ */
+function pullInvestorsNow(howMany) {
+  requireRole_('Rep');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw new Error('A scheduled buyer search is running right now. Try again in a few minutes.');
+  _lockDepth = 1; _lock = lock;
+  try {
+    if (!_runStart) _runStart = Date.now();
+    var n = Math.max(1, Math.min(1000, parseInt(howMany, 10) || 500));
+    var ctx = intakeCtx_();
+    ctx.cur = { added: 0, updated: 0, duplicate: 0, skipped: 0 };
+    var note = portfolioLeads_(ctx, n);
+    flushIntake_(ctx);
+    return { added: ctx.adds.length, note: note, status: getIntakeStatus(), investors: listInvestors() };
+  } finally { _lockDepth = 0; _lock = null; lock.releaseLock(); }
+}
+
+/** One-time: the defaults became 500 per run and companies with 2+ properties. */
+function portfolioDefaultsUpdate_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('PF_DEFAULTS_2')) return;
+  var s = getSettings_();
+  if (String(s.INTAKE_PORTFOLIO_PER_RUN) === '200') setSetting_('INTAKE_PORTFOLIO_PER_RUN', '500');
+  if (String(s.INTAKE_PORTFOLIO_MIN) === '3') setSetting_('INTAKE_PORTFOLIO_MIN', '2');
+  var st = pfState_(); st.builtAt = 0; pfSave_(st);   // rebuild with the bigger database
+  props.setProperty('PF_DEFAULTS_2', new Date().toISOString());
 }
 
 

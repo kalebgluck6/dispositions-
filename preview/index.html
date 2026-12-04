@@ -1271,6 +1271,7 @@ function setup() {
   _ss = null;
   ensureSettings_();
   ledgerMinBuysUpdate_();
+  portfolioDefaultsUpdate_();
   [SHEET.INVESTORS, SHEET.DEALS, SHEET.JOBS, SHEET.LOG, SHEET.RESPONSES, SHEET.INTAKE, SHEET.OFFERS, SHEET.FOLLOWUPS, SHEET.LEDGER].forEach(function (n) { getSheet_(n); });
   var book = ss_();
   var blank = book.getSheetByName('Sheet1');
@@ -1721,8 +1722,8 @@ var DEFAULT_SETTINGS = [
   ['SKIPTRACE_MAX_PER_RUN', '100', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
   ['INTAKE_PORTFOLIO_ON', 'TRUE', 'Investor database: add portfolio landlords and short-term rental operators from public records every run.'],
-  ['INTAKE_PORTFOLIO_PER_RUN', '200', 'How many investors from the database are added each run.'],
-  ['INTAKE_PORTFOLIO_MIN', '3', 'Companies must own at least this many residential properties (individuals twice as many).'],
+  ['INTAKE_PORTFOLIO_PER_RUN', '500', 'How many investors from the database are added each run.'],
+  ['INTAKE_PORTFOLIO_MIN', '2', 'Companies must own at least this many residential properties (individuals twice as many, at least 4). Companies that bought in the last 2 years are always included.'],
   ['SKIPTRACE_WEB_ON', 'TRUE', 'Search the web (Perplexity) for buyers still missing an email after skip tracing (needs a Perplexity API key).'],
   ['SKIPTRACE_WEB_MONTHLY_CAP', '1000', 'Most Perplexity web searches per month (about $5 per 1,000). 0 = no limit.'],
   ['SKIPTRACE_ACTIVE_TOO', 'TRUE', 'Also skip trace approved (Active) buyers that are missing an email, not just new buyers.'],
@@ -4426,6 +4427,7 @@ function intakeRunner_(k) {
 /** Caller must hold the lock (or use runBuyerIntake). */
 function runIntakeSources_(sources, sendSummary) {
   if (!_runStart) _runStart = Date.now();
+  try { portfolioDefaultsUpdate_(); } catch (e) { /* settings update is best-effort */ }
   var s = getSettings_();
   var ctx = intakeCtx_();
   var results = {};
@@ -4772,6 +4774,47 @@ function getInvestorHistory(investorId) {
   var responses = readTable_(SHEET.RESPONSES).rows
     .filter(function (r) { return r.investorId === investorId; });
   return toClient_({ sends: sends.reverse(), responses: responses.reverse() });
+}
+
+/**
+ * Fast approve / reject for New Buyers. Reads and writes only the ID, Email, Status, Tier and
+ * Updated columns (one read and one write per column, any number of buyers) and returns just
+ * what changed, so the page never reloads the whole investor list. If a scheduled run holds the
+ * lock it waits a few seconds at most: these column writes don't collide with what a run changes.
+ */
+function reviewBuyers(ids, status, tier) {
+  requireRole_('Rep');
+  if (['Active', 'Inactive', PENDING_REVIEW].indexOf(status) === -1) throw new Error('Unknown status.');
+  var lock = LockService.getScriptLock(), locked = false;
+  try { locked = lock.tryLock(8000); } catch (e) { locked = false; }
+  try {
+    var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
+    var col = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };
+    var cId = col('id'), cEmail = col('email'), cStatus = col('status'), cTier = col('tier'), cUpd = col('updated');
+    if (last < 2 || cId < 1 || cStatus < 1) return { updated: 0, skippedNoEmail: [], changed: [] };
+    var n = last - 1;
+    var idv = sh.getRange(2, cId, n, 1).getValues(), em = sh.getRange(2, cEmail, n, 1).getValues();
+    var st = sh.getRange(2, cStatus, n, 1).getValues();
+    var tr = cTier > 0 && tier ? sh.getRange(2, cTier, n, 1).getValues() : null;
+    var up = cUpd > 0 ? sh.getRange(2, cUpd, n, 1).getValues() : null;
+    var want = {}; (ids || []).forEach(function (id) { want[id] = true; });
+    var changed = [], noEmail = [], now = new Date();
+    for (var i = 0; i < n; i++) {
+      var id = String(idv[i][0]);
+      if (!want[id]) continue;
+      if (status === 'Active' && !isEmail_(em[i][0])) { noEmail.push(id); continue; }
+      st[i][0] = status;
+      if (tr) tr[i][0] = tier;
+      if (up) up[i][0] = now;
+      changed.push({ id: id, status: status, tier: tr ? tier : undefined });
+    }
+    if (changed.length) {
+      sh.getRange(2, cStatus, n, 1).setValues(st);
+      if (tr) sh.getRange(2, cTier, n, 1).setValues(tr);
+      if (up) sh.getRange(2, cUpd, n, 1).setValues(up);
+    }
+    return { updated: changed.length, skippedNoEmail: noEmail, changed: changed };
+  } finally { if (locked) lock.releaseLock(); }
 }
 
 // ---- Ledger.gs ----
@@ -5681,8 +5724,11 @@ var PF_STEPS = [
   { key: 'norfolk', label: 'Norfolk', kind: 'norfolk' },
   { key: 'richmond', label: 'Richmond', kind: 'richmond' },
   { key: 'nc', label: 'Northeast NC', kind: 'nc' },
-  { key: 'vbstr', label: 'Virginia Beach short-term rentals', kind: 'vbstr' }
+  { key: 'vbstr', label: 'Virginia Beach short-term rentals', kind: 'vbstr' },
+  { key: 'nfkbuyers', label: 'Norfolk recent buyers', kind: 'nfkbuyers' },
+  { key: 'yorkbuyers', label: 'York County recent buyers', kind: 'yorkbuyers' }
 ];
+var PF_BUYER_DAYS = 730;   // recent buyers: purchases in the last 2 years
 var PF_NC_COUNTIES = { '37139': 'Elizabeth City', '37029': 'Camden', '37053': 'Currituck', '37143': 'Hertford', '37041': 'Edenton' };
 var PF_VB_STR_URL = 'https://services2.arcgis.com/CyVvlIiUfRBmMQuu/arcgis/rest/services/Short_Term_Rental_Business_Licesnse/FeatureServer/0';
 
@@ -5703,15 +5749,38 @@ function pfState_() { try { return JSON.parse(PropertiesService.getScriptPropert
 function pfSave_(st) { PropertiesService.getScriptProperties().setProperty('PF_STATE', JSON.stringify(st)); }
 
 /** Group-by-owner query on an ArcGIS layer: owners with at least `min` parcels. */
-function pfArcGroups_(url, where, fields, countField, valueField) {
+function pfArcGroups_(url, where, fields, countField, valueField, minCount, extraStats) {
   var stats = [{ statisticType: 'count', onStatisticField: countField, outStatisticFieldName: 'n' }];
   if (valueField) stats.push({ statisticType: 'avg', onStatisticField: valueField, outStatisticFieldName: 'avgv' });
-  var r = arcQuery_(url, { where: where, groupByFieldsForStatistics: fields.join(','), outStatistics: JSON.stringify(stats), having: 'COUNT(' + countField + ') >= 3', orderByFields: 'n DESC' });
-  return (r.features || []).map(function (f) {
-    var a = f.attributes, o = {};
-    Object.keys(a).forEach(function (k) { o[k.toLowerCase()] = a[k]; });
-    return o;
-  });
+  (extraStats || []).forEach(function (x) { stats.push(x); });
+  var nameField = fields[0], out = [], seen = {};
+  var run = function (w) {
+    var r = arcQuery_(url, { where: w, groupByFieldsForStatistics: fields.join(','), outStatistics: JSON.stringify(stats),
+      having: 'COUNT(' + countField + ') >= ' + (minCount || 2), orderByFields: 'n DESC' });
+    return r;
+  };
+  // These servers ignore "next page" on summary queries and stop at their record limit, so a big
+  // area is asked for in alphabetical slices of owner names, split further only when still too big.
+  var slice = function (lo, hi, depth) {
+    var w = where + (lo ? " AND UPPER(" + nameField + ") >= '" + lo + "'" : '') + (hi ? " AND UPPER(" + nameField + ") < '" + hi + "'" : '');
+    var r = run(w);
+    if (r.exceededTransferLimit && depth < 2) {
+      var letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+      var bounds = depth === 0 ? [''].concat(letters) : letters.map(function (c) { return lo + c; });
+      bounds.forEach(function (b, i) { slice(depth === 0 ? b : (i === 0 ? lo : b), i + 1 < bounds.length ? bounds[i + 1] : hi, depth + 1); });
+      return;
+    }
+    (r.features || []).forEach(function (x) {
+      var a = x.attributes, o = {};
+      Object.keys(a).forEach(function (k) { o[k.toLowerCase()] = a[k]; });
+      var key = fields.map(function (f) { return String(o[f.toLowerCase()] || ''); }).join('|');
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(o);
+    });
+  };
+  slice('', '', 0);
+  return out;
 }
 
 /** Runs one pool-building step; returns rows { name, mailing, n, avgv, city, str, ex }. */
@@ -5738,10 +5807,28 @@ function pfStep_(step) {
     var url = 'https://data.norfolk.gov/resource/' + norfolkDataset_() + '.json?' + [
       '$select=' + encodeURIComponent('owner,count(parcel_id) as n,avg(current_total_value) as avgv'),
       '$where=' + encodeURIComponent("property_use in ('Single Family - Detached','Single Family - Attached','Condominium','Duplex','Triplex','Fourplex','Apartment','Residential')"),
-      '$group=owner', '$having=' + encodeURIComponent('count(parcel_id) >= 3'), '$order=' + encodeURIComponent('n DESC'), '$limit=20000'].join('&');
+      '$group=owner', '$having=' + encodeURIComponent('count(parcel_id) >= 2'), '$order=' + encodeURIComponent('n DESC'), '$limit=20000'].join('&');
     var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) throw new Error('Norfolk open data unavailable (' + res.getResponseCode() + ').');
     return JSON.parse(res.getContentText()).map(function (a) { return { name: a.owner, mailing: '', n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: 'Norfolk' }; });
+  }
+  if (step.kind === 'nfkbuyers') {
+    var since = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
+    var u2 = 'https://data.norfolk.gov/resource/' + norfolkDataset_() + '.json?' + [
+      '$select=' + encodeURIComponent('owner,count(parcel_id) as n,max(transfer_date) as last'),
+      '$where=' + encodeURIComponent("transfer_date >= '" + since + "' AND consideration >= 15000"),
+      '$group=owner', '$order=' + encodeURIComponent('n DESC'), '$limit=50000'].join('&');
+    var r2 = UrlFetchApp.fetch(u2, { muteHttpExceptions: true });
+    if (r2.getResponseCode() !== 200) throw new Error('Norfolk open data unavailable (' + r2.getResponseCode() + ').');
+    return JSON.parse(r2.getContentText()).map(function (a) { return { name: a.owner, mailing: '', buys: Number(a.n) || 0, last: String(a.last || '').slice(0, 10), city: 'Norfolk' }; });
+  }
+  if (step.kind === 'yorkbuyers') {
+    var yk = WATCH_SOURCES.filter(function (w) { return w.key === 'york'; })[0];
+    var since2 = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
+    return pfArcGroups_(yk.url, "transferDate >= DATE '" + since2 + "' AND consideration >= 15000", ['ownerName', 'ownerAddress1', 'ownerCity', 'ownerState', 'ownerZip'], 'OBJECTID', '', 1,
+      [{ statisticType: 'max', onStatisticField: 'transferDate', outStatisticFieldName: 'last' }]).map(function (a) {
+      return { name: a.ownername, mailing: mailing_(a.owneraddress1, a.ownercity, a.ownerstate, a.ownerzip), buys: Number(a.n) || 0, last: a.last ? fmtDate_(new Date(a.last), 'yyyy-MM-dd') : '', city: 'Yorktown' };
+    });
   }
   if (step.kind === 'vbstr') {
     var rows = [], last = 0;
@@ -5779,7 +5866,15 @@ function pfMerge_(pool, rows) {
     if (pfExcluded_(name)) return;
     if (r.avgv && r.avgv > 1500000) return;   // apartment complexes and commercial owners
     var k = normKey_(name);
-    var p = pool[k] || (pool[k] = { name: name, mailing: '', n: 0, str: 0, cities: {}, ex: [], avgv: 0, vn: 0 });
+    var p = pool[k] || (pool[k] = { name: name, mailing: '', n: 0, str: 0, buys: 0, last: '', cities: {}, ex: [], avgv: 0, vn: 0 });
+    if (r.buys) {
+      // a company buying in the last 2 years is an investor; an individual needs 2+ purchases
+      if (!isCompany_(name) && r.buys < 2) { if (!p.n && !p.str && !p.buys) delete pool[k]; return; }
+      p.buys = (p.buys || 0) + r.buys; if (!p.cities[r.city]) p.cities[r.city] = 0;
+      if (r.last && r.last > (p.last || '')) p.last = r.last;
+      if (!p.mailing && r.mailing) p.mailing = r.mailing;
+      return;
+    }
     if (!p.mailing && r.mailing) p.mailing = r.mailing;
     if (r.n) { p.n += r.n; p.cities[r.city] = (p.cities[r.city] || 0) + r.n; }
     if (r.avgv && r.n) { p.avgv = (p.avgv * p.vn + r.avgv * r.n) / (p.vn + r.n); p.vn += r.n; }
@@ -5805,12 +5900,12 @@ function pfEnsurePool_(deadlineMs) {
     catch (e) { st.errors = (st.errors || []).concat([step.label + ': ' + String(e.message || e)]).slice(-6); }
     work.step++;
   }
-  var minCo = Math.max(1, parseInt(getSettings_().INTAKE_PORTFOLIO_MIN, 10) || 3);
-  var list = Object.keys(work.pool).map(function (k) { var p = work.pool[k]; p.key = k; return p; }).filter(function (p) {
+  var minCo = Math.max(1, parseInt(getSettings_().INTAKE_PORTFOLIO_MIN, 10) || 2);
+  var list = Object.keys(work.pool).map(function (k) { var p = work.pool[k]; p.key = k; p.buys = p.buys || 0; return p; }).filter(function (p) {
     var co = isCompany_(p.name);
-    return p.n >= (co ? minCo : minCo * 2) || p.str >= (co ? 1 : 2);
+    return p.n >= (co ? minCo : Math.max(4, minCo * 2)) || p.str >= (co ? 1 : 2) || p.buys >= (co ? 1 : 2);
   });
-  list.forEach(function (p) { p.score = Math.min(p.n, 60) / 3 + p.str * 2 + (isCompany_(p.name) ? 2 : 0); });
+  list.forEach(function (p) { p.score = Math.min(p.n, 60) / 3 + p.str * 2 + Math.min(p.buys, 20) * 1.5 + (isCompany_(p.name) ? 2 : 0); });
   list.sort(function (a, b) { return b.score - a.score || (a.name < b.name ? -1 : 1); });
   st.poolId = writeJsonFile_(st.poolId, 'investor-database.json', list);
   st.size = list.length; st.builtAt = Date.now(); st.building = false; st.cursor = 0;
@@ -5830,8 +5925,10 @@ function pfLead_(p) {
   var catList = [];
   if (p.n) catList.push(pick(/hold|rental|landlord/i, 'Buy & Hold'));
   if (p.str) catList.push(pick(/short/i, 'Short-Term Rental'));
+  if (p.buys && p.n < 3 && !p.str) catList.push(pick(/flip/i, 'Fix & Flip'));
   var why = [];
   if (p.n) why.push('Rental portfolio: owns ' + p.n + ' residential properties (' + cities.filter(function (c) { return p.cities[c]; }).map(function (c) { return c + ' ' + p.cities[c]; }).join(', ') + ')');
+  if (p.buys) why.push('Bought ' + p.buys + ' propert' + (p.buys === 1 ? 'y' : 'ies') + ' in the last 2 years' + (p.last ? ' (latest ' + fmtDate_(asDate_(p.last) || new Date(p.last), 'MMM yyyy') + ')' : ''));
   if (p.str) why.push(p.str + ' short-term rental' + (p.str === 1 ? '' : 's') + (p.ex.length ? ' (' + p.ex.join('; ') + ')' : ''));
   var avg = Math.round(p.avgv || 0);
   return {
@@ -5844,9 +5941,9 @@ function pfLead_(p) {
 }
 
 /** Intake source: adds the next batch of investors from the pool. */
-function portfolioLeads_(ctx) {
+function portfolioLeads_(ctx, howMany) {
   var s = getSettings_();
-  var perRun = Math.max(1, Math.min(1000, parseInt(s.INTAKE_PORTFOLIO_PER_RUN, 10) || 200));
+  var perRun = Math.max(1, Math.min(1000, howMany || parseInt(s.INTAKE_PORTFOLIO_PER_RUN, 10) || 500));
   // leave time for skip tracing after this source; a build that doesn't fit continues next run
   var ready = pfEnsurePool_(Date.now() + Math.max(0, Math.min(150000, runTimeLeft_() - 150000)));
   var st = pfState_();
@@ -5878,6 +5975,37 @@ function rebuildInvestorDatabase() {
   var st = pfState_();
   st.builtAt = 0; pfSave_(st);
   return getIntakeStatus();
+}
+
+/**
+ * "Pull buyers now": adds up to `howMany` investors from the database right away, without waiting
+ * for the morning / night run. Fast: it only adds buyers (skip tracing happens on the next run).
+ */
+function pullInvestorsNow(howMany) {
+  requireRole_('Rep');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw new Error('A scheduled buyer search is running right now. Try again in a few minutes.');
+  _lockDepth = 1; _lock = lock;
+  try {
+    if (!_runStart) _runStart = Date.now();
+    var n = Math.max(1, Math.min(1000, parseInt(howMany, 10) || 500));
+    var ctx = intakeCtx_();
+    ctx.cur = { added: 0, updated: 0, duplicate: 0, skipped: 0 };
+    var note = portfolioLeads_(ctx, n);
+    flushIntake_(ctx);
+    return { added: ctx.adds.length, note: note, status: getIntakeStatus(), investors: listInvestors() };
+  } finally { _lockDepth = 0; _lock = null; lock.releaseLock(); }
+}
+
+/** One-time: the defaults became 500 per run and companies with 2+ properties. */
+function portfolioDefaultsUpdate_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('PF_DEFAULTS_2')) return;
+  var s = getSettings_();
+  if (String(s.INTAKE_PORTFOLIO_PER_RUN) === '200') setSetting_('INTAKE_PORTFOLIO_PER_RUN', '500');
+  if (String(s.INTAKE_PORTFOLIO_MIN) === '3') setSetting_('INTAKE_PORTFOLIO_MIN', '2');
+  var st = pfState_(); st.builtAt = 0; pfSave_(st);   // rebuild with the bigger database
+  props.setProperty('PF_DEFAULTS_2', new Date().toISOString());
 }
 
 // ---- PublicRecords.gs ----
@@ -8462,6 +8590,7 @@ VIEWS.intake = {
     if (!st) return '<div class="loading"><span class="spinner"></span> Loading new buyers…</div>';
     const v = S.settings.values;
     const pending = S.investors.filter(i => i.status === 'Pending Review').sort((a, b) => String(b.dateAdded).localeCompare(String(a.dateAdded)));
+    const shown = pending.slice(0, S.intakeShow || 100);
     const sel = S.intakeSel;
     const last = st.lastResult || {};
     const hours = Array.from({ length: 24 }, (_, h) => [String(h), (h % 12 || 12) + ':00 ' + (h < 12 ? 'AM' : 'PM')]);
@@ -8472,14 +8601,15 @@ VIEWS.intake = {
       '<span class="small muted">Morning</span><select id="intakeHour" style="width:auto">' + hours.map(o => '<option value="' + o[0] + '"' + (o[0] === String(v.INTAKE_HOUR) ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
       '<span class="small muted">Night</span><select id="intakeHourPm" style="width:auto">' + hours.map(o => '<option value="' + o[0] + '"' + (o[0] === String(v.INTAKE_HOUR_PM) ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
       (st.daily ? '<button class="btn" data-act="intakeDaily" data-val="on" title="Save new times">Update times</button><button class="btn" data-act="intakeDaily" data-val="off">Schedule: ON · turn off</button>' : '<button class="btn primary" data-act="intakeDaily" data-val="on">Turn on morning + night intake</button>') +
-      '<button class="btn" data-act="intakeRun">' + icon('refresh') + 'Find new buyers now</button></div></div>';
+      '<button class="btn" data-act="intakeRun">' + icon('refresh') + 'Find new buyers now</button>' +
+      '<button class="btn primary" data-act="pfPull" data-n="' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + '">' + icon('plus') + 'Pull ' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + ' buyers now</button></div></div>';
 
     // review queue
     h += '<div class="card" style="margin-bottom:18px"><div class="hd"><h3>Waiting for your review</h3><span class="tag" style="color:var(--amber)">' + pending.length + '</span><div style="flex:1"></div>' +
       (pending.length ? '<select id="approveTier" style="width:auto"><option value="">Approve with tier…</option>' + L().tiers.map(t => '<option>' + esc(t) + '</option>').join('') + '</select>' +
         '<button class="btn sm primary" data-act="intakeApprove" ' + (sel.size ? '' : 'disabled') + '>Approve ' + (sel.size || '') + '</button><button class="btn sm danger" data-act="intakeReject" ' + (sel.size ? '' : 'disabled') + '>Reject ' + (sel.size || '') + '</button>' : '') + '</div>' +
       (pending.length ? '<div style="overflow:auto"><table class="t"><thead><tr><th style="width:36px"><input type="checkbox" data-change="intakeSelAll"' + (pending.every(p => sel.has(p.id)) ? ' checked' : '') + '></th><th>Buyer</th><th>Contact</th><th>Buy box</th><th>Why they\'re a buyer</th><th></th></tr></thead><tbody>' +
-        pending.map(i => '<tr><td><input type="checkbox" data-change="intakeSel" value="' + esc(i.id) + '"' + (sel.has(i.id) ? ' checked' : '') + '></td>' +
+        shown.map(i => '<tr><td><input type="checkbox" data-change="intakeSel" value="' + esc(i.id) + '"' + (sel.has(i.id) ? ' checked' : '') + '></td>' +
           '<td class="nowrap"><div style="font-weight:600">' + esc((i.firstName + ' ' + i.lastName).trim() || i.company) + '</div><div class="small muted">' + esc(i.firstName || i.lastName ? i.company : '') + '</div><span class="tag">' + esc(i.source) + '</span> <span class="small muted">' + ago(i.dateAdded) + '</span></td>' +
           '<td class="nowrap">' + (i.email ? esc(i.email) : '<span style="color:var(--amber)">⚠ Needs email</span>' + (i.skipTraceResult ? '<div class="small muted">Skip trace: ' + esc(i.skipTraceResult) + '</div>' : '') + lookupLinks(i) +
             ((st.skipTrace || {}).hasKey || ((st.skipTrace || {}).web || {}).hasKey ? '<div><button class="btn sm ghost" style="padding:2px 8px;margin-top:3px" data-act="skipTraceOne" data-id="' + esc(i.id) + '">Auto skip trace</button></div>' : '')) + '<div class="small muted">' + esc(i.phone) + '</div>' + (i.mailingAddress ? '<div class="small muted">' + esc(i.mailingAddress) + '</div>' : '') + '</td>' +
@@ -8487,7 +8617,7 @@ VIEWS.intake = {
           '<div class="muted">' + esc(list(i.propertyTypes).join(', ')) + '</div><div>' + list(i.categories).map(c => '<span class="tag">' + esc(c) + '</span>').join('') + '</div></td>' +
           '<td class="small" style="max-width:340px;color:var(--text-2)">' + esc(i.purchases || i.criteria || i.notes || '').slice(0, 260) + '</td>' +
           '<td class="nowrap"><button class="btn sm primary" data-act="intakeOne" data-id="' + esc(i.id) + '" data-val="Active">Approve</button> <button class="btn sm ghost" data-act="editInvestor" data-id="' + esc(i.id) + '" title="Edit">' + icon('edit') + '</button> <button class="btn sm ghost" data-act="intakeOne" data-id="' + esc(i.id) + '" data-val="Inactive" title="Reject">✕</button></td></tr>').join('') +
-        '</tbody></table></div>'
+        '</tbody></table></div>' + (pending.length > shown.length ? '<div class="row" style="justify-content:center;padding:12px"><span class="small muted">Showing ' + shown.length + ' of ' + pending.length.toLocaleString() + '</span><button class="btn sm" data-act="intakeMore">Show 100 more</button></div>' : '')
         : '<div class="empty"><h4>You\'re all caught up</h4>New buyers found by the sources below will appear here for approval.</div>') + '</div>';
 
     // sources
@@ -8536,7 +8666,9 @@ VIEWS.intake = {
           '<div class="field"><label>Not added yet</label><div style="padding:9px 0;font-size:20px">' + (pf.remaining || 0).toLocaleString() + '</div></div>' +
           cfg('INTAKE_PORTFOLIO_PER_RUN', 'Added each run', 'number') + cfg('INTAKE_PORTFOLIO_MIN', 'Company owns at least (properties)', 'number') + '</div>' +
         (pf.builtAt ? '<div class="small muted">Database refreshed ' + esc(ago(pf.builtAt)) + '. ' + (pf.errors && pf.errors.length ? '<span style="color:var(--amber)">Some areas were unavailable: ' + esc(pf.errors.join('; ')) + '</span>' : '') + '</div>' : '<div class="small muted">The database is built on the first run (takes one or two runs), then buyers start arriving.</div>') +
-        '<div class="row"><button class="btn sm primary" data-act="intakeSave" data-src="portfolio">Save</button><button class="btn sm ghost" data-act="pfRebuild">Refresh database on next run</button></div>') + '</div>';
+        '<div class="row"><button class="btn sm primary" data-act="intakeSave" data-src="portfolio">Save</button>' +
+          '<span class="small muted" style="margin-left:8px">Pull now:</span><input type="number" id="pullN" min="1" max="1000" value="' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + '" style="width:90px"><button class="btn sm" data-act="pfPull">Pull buyers now</button>' +
+          '<button class="btn sm ghost" data-act="pfRebuild">Refresh database on next run</button></div>') + '</div>';
     }
     h += '<div class="grid" style="margin-bottom:18px;grid-template-columns:1.35fr 1fr;align-items:start">' +
       srcCard('dealmachine', 'DealMachine: Active Cash, Hard-Money & Land Buyers',
@@ -8635,18 +8767,35 @@ async function skipTraceCall(el, ids) {
 }
 const INTAKE_KEYS = { form: 'INTAKE_FORM_ON', sheet: 'INTAKE_SHEET_ON', cash: 'INTAKE_CASH_ON', gmail: 'INTAKE_GMAIL_ON', dealmachine: 'INTAKE_DM_ON', county: 'INTAKE_COUNTY_ON', watch: 'INTAKE_WATCH_ON', portfolio: 'INTAKE_PORTFOLIO_ON' };
 
+// Approve / reject: the page updates instantly; the save runs in the background.
+// Buttons are locked while a buyer is being saved, so extra clicks never queue up.
+const INTAKE_BUSY = new Set();
 async function intakeStatus(ids, status) {
+  ids = ids.filter(id => !INTAKE_BUSY.has(id));
+  if (!ids.length) return;
   const tier = status === 'Active' ? (($('#approveTier') || {}).value || '') : '';
-  const changes = { status }; if (tier) changes.tier = tier;
+  const byId = new Map(S.investors.map(i => [i.id, i]));
+  const noEmail = status === 'Active' ? ids.filter(id => !isEmailC((byId.get(id) || {}).email)) : [];
+  const go = ids.filter(id => !noEmail.includes(id));
+  if (noEmail.length) toast('<b>' + noEmail.length + ' need an email first</b> (' + esc(noEmail.slice(0, 3).map(id => { const i = byId.get(id) || {}; return (i.company || ((i.firstName || '') + ' ' + (i.lastName || '')).trim()); }).join(', ')) + '). Use + Add email or ✏️.', 'warn');
+  if (!go.length) return;
+  const before = go.map(id => { const i = byId.get(id); return [id, i ? i.status : '', i ? i.tier : '']; });
+  go.forEach(id => { INTAKE_BUSY.add(id); S.intakeSel.delete(id); const i = byId.get(id); if (i) { i.status = status; if (tier) i.tier = tier; } });
+  render();
   try {
-    const r = await api('updateInvestors', ids, changes);
-    S.investors = r.investors; ids.forEach(id => S.intakeSel.delete(id));
-    toast((status === 'Active' ? 'Approved ' : 'Rejected ') + r.updated + ' buyer' + (r.updated === 1 ? '' : 's') + '.' +
-      (r.skippedNoEmail && r.skippedNoEmail.length ? ' <b>' + r.skippedNoEmail.length + ' need an email first</b> (' + esc(r.skippedNoEmail.slice(0, 3).join(', ')) + ') — click ✏️ to add one.' : ''), r.skippedNoEmail && r.skippedNoEmail.length ? 'warn' : '');
+    const r = await api('reviewBuyers', go, status, tier);
+    toast((status === 'Active' ? 'Approved ' : 'Rejected ') + r.updated + ' buyer' + (r.updated === 1 ? '' : 's') + '.');
+    if (r.skippedNoEmail && r.skippedNoEmail.length) {   // someone else removed an email meanwhile
+      r.skippedNoEmail.forEach(id => { const b = before.find(x => x[0] === id), i = byId.get(id); if (b && i) { i.status = b[1]; i.tier = b[2]; } });
+      render();
+    }
     api('getDashboard').then(d => { S.dashboard = d; }).catch(() => {});
-    render();
-  } catch (e) { fail(e); }
+  } catch (e) {
+    before.forEach(([id, st, tr]) => { const i = byId.get(id); if (i) { i.status = st; i.tier = tr; } });
+    render(); fail(e);
+  } finally { go.forEach(id => INTAKE_BUSY.delete(id)); }
 }
+const isEmailC = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
 
 // ============================================================
 // PHASE 1: matching, pipeline, offers, verification, follow-ups
@@ -9209,6 +9358,17 @@ const ACT = {
     if (navigator.clipboard) navigator.clipboard.writeText(i.value).then(done).catch(() => { try { document.execCommand('copy'); done(); } catch (e) { toast('Select the link and copy it.', 'warn'); } });
     else { try { document.execCommand('copy'); done(); } catch (e) { toast('Select the link and copy it.', 'warn'); } }
   },
+  pfPull: async el => {
+    const n = Math.max(1, Math.min(1000, +(($('#pullN') || {}).value || el.dataset.n || 500)));
+    if (el.disabled) return;
+    const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spinner"></span> Pulling ' + n + ' buyers…';
+    try {
+      const r = await api('pullInvestorsNow', n);
+      S.intake = r.status; S.investors = r.investors; S.intakeShow = 100;
+      toast(r.added ? '<b>' + r.added + '</b> new buyers added for review. Emails are filled in on the next morning / night run.' : 'No new buyers left in the database right now. ' + esc(r.note), r.added ? '' : 'warn');
+      render();
+    } catch (e) { fail(e); el.disabled = false; el.innerHTML = old; }
+  },
   pfRebuild: async el => {
     try { S.intake = await api('rebuildInvestorDatabase'); toast('The investor database will refresh on the next run.'); render(); } catch (e) { fail(e); }
   },
@@ -9278,6 +9438,7 @@ const ACT = {
         '<div class="muted" style="margin-top:6px">Columns read: ' + cols + '</div><div class="muted">Remember to click Save and turn the source On.</div>';
     } catch (e) { out.innerHTML = '<span style="color:#FF9A95">' + esc(e.message) + '</span>'; }
   },
+  intakeMore: () => { S.intakeShow = (S.intakeShow || 100) + 100; render(); },
   intakeApprove: () => intakeStatus(Array.from(S.intakeSel), 'Active'),
   intakeReject: () => { if (confirmSafe('Reject ' + S.intakeSel.size + ' buyers? They are set to Inactive and never receive deals.')) intakeStatus(Array.from(S.intakeSel), 'Inactive'); },
   intakeOne: el => intakeStatus([el.dataset.id], el.dataset.val),

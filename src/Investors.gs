@@ -148,3 +148,44 @@ function getInvestorHistory(investorId) {
     .filter(function (r) { return r.investorId === investorId; });
   return toClient_({ sends: sends.reverse(), responses: responses.reverse() });
 }
+
+/**
+ * Fast approve / reject for New Buyers. Reads and writes only the ID, Email, Status, Tier and
+ * Updated columns (one read and one write per column, any number of buyers) and returns just
+ * what changed, so the page never reloads the whole investor list. If a scheduled run holds the
+ * lock it waits a few seconds at most: these column writes don't collide with what a run changes.
+ */
+function reviewBuyers(ids, status, tier) {
+  requireRole_('Rep');
+  if (['Active', 'Inactive', PENDING_REVIEW].indexOf(status) === -1) throw new Error('Unknown status.');
+  var lock = LockService.getScriptLock(), locked = false;
+  try { locked = lock.tryLock(8000); } catch (e) { locked = false; }
+  try {
+    var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
+    var col = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };
+    var cId = col('id'), cEmail = col('email'), cStatus = col('status'), cTier = col('tier'), cUpd = col('updated');
+    if (last < 2 || cId < 1 || cStatus < 1) return { updated: 0, skippedNoEmail: [], changed: [] };
+    var n = last - 1;
+    var idv = sh.getRange(2, cId, n, 1).getValues(), em = sh.getRange(2, cEmail, n, 1).getValues();
+    var st = sh.getRange(2, cStatus, n, 1).getValues();
+    var tr = cTier > 0 && tier ? sh.getRange(2, cTier, n, 1).getValues() : null;
+    var up = cUpd > 0 ? sh.getRange(2, cUpd, n, 1).getValues() : null;
+    var want = {}; (ids || []).forEach(function (id) { want[id] = true; });
+    var changed = [], noEmail = [], now = new Date();
+    for (var i = 0; i < n; i++) {
+      var id = String(idv[i][0]);
+      if (!want[id]) continue;
+      if (status === 'Active' && !isEmail_(em[i][0])) { noEmail.push(id); continue; }
+      st[i][0] = status;
+      if (tr) tr[i][0] = tier;
+      if (up) up[i][0] = now;
+      changed.push({ id: id, status: status, tier: tr ? tier : undefined });
+    }
+    if (changed.length) {
+      sh.getRange(2, cStatus, n, 1).setValues(st);
+      if (tr) sh.getRange(2, cTier, n, 1).setValues(tr);
+      if (up) sh.getRange(2, cUpd, n, 1).setValues(up);
+    }
+    return { updated: changed.length, skippedNoEmail: noEmail, changed: changed };
+  } finally { if (locked) lock.releaseLock(); }
+}
