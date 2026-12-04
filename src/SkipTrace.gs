@@ -460,3 +460,57 @@ function setInvestorContact(id, email, phone) {
     return toClient_(inv);
   });
 }
+
+
+/**
+ * "Test 5 buyers": sends a few buyers missing an email to DealMachine and reports, for each one,
+ * what came back (match, owner of record, contacts, emails, phones) without changing anything.
+ * Costs at most a few DealMachine people credits.
+ */
+function skipTraceDiagnose(howMany) {
+  requireRole_('Rep');
+  var n = Math.max(1, Math.min(10, parseInt(howMany, 10) || 5));
+  var out = { provider: skipProvider_(), perplexity: !!pxKey_(), rows: [], errors: [] };
+  var cands = readTable_(SHEET.INVESTORS).rows.filter(function (r) {
+    return !str_(r.email) && !bool_(r.optOut) && str_(r.status) === PENDING_REVIEW && (skipTraceRequest_(r, false) || apnOf_(r));
+  }).slice(0, n);
+  out.candidates = cands.length;
+  if (out.provider !== 'dealmachine') { out.errors.push(out.provider ? 'This test checks DealMachine; your skip-trace service is ' + out.provider + '.' : 'DealMachine is not connected (New Buyers → DealMachine card).'); return out; }
+  cands.forEach(function (inv) {
+    var row = { name: investorName_(inv), address: '', byAddress: '', byApn: '', ownerOnRecord: '', sameOwner: '', contacts: 0, emails: 0, phones: 0, verdict: '' };
+    var item = dmAddressItem_(skipTraceRequest_(inv, false));
+    var res = null;
+    try {
+      if (item) {
+        row.address = item.full_address || [item.street, item.city, item.state, item.zip].filter(Boolean).join(', ');
+        var j = dmFetch_('post', '/enrichment/address', { data: [item], anchor: 'people', contact_audience: 'owners', fields: ['owner_1_full_name'] });
+        dmAddCredits_((j.credits && Number(j.credits.used)) || 0);
+        res = (j.data || [])[0] || {};
+        row.byAddress = res.matched ? 'matched' : 'no match' + (res.match_failure ? ' (' + (res.match_failure.code || '') + ')' : '');
+      }
+      var a = apnOf_(inv);
+      if ((!res || !res.matched || !(res.contacts || []).length) && a) {
+        var j2 = dmFetch_('post', '/enrichment/apn', { data: [{ apn: a.apn }], location: { type: 'county', code: a.fips }, anchor: 'people', contact_audience: 'owners', fields: ['owner_1_full_name'] });
+        dmAddCredits_((j2.credits && Number(j2.credits.used)) || 0);
+        var r2 = (j2.data || [])[0] || {};
+        row.byApn = (r2.matched ? 'matched' : 'no match') + ' (parcel ' + a.apn + ')';
+        if (r2.matched) res = r2;
+      }
+    } catch (e) { row.verdict = 'DealMachine error: ' + String(e.message || e); out.rows.push(row); return; }
+    if (res && res.matched) {
+      row.ownerOnRecord = str_(res.owner_1_full_name) || '(not given)';
+      row.sameOwner = sameOwner_(res.owner_1_full_name, inv) ? 'yes' : 'no';
+      var cs = res.contacts || [];
+      row.contacts = cs.length;
+      cs.forEach(function (c) { row.emails += (c.emails || []).length; row.phones += (c.phones || []).length; });
+      var pick = dmSkipPick_(cs, inv, true);
+      row.verdict = row.sameOwner === 'no' ? 'Rejected: DealMachine lists a different owner' :
+        !cs.length ? 'Matched, but DealMachine returned no contacts' :
+        pick.emails.length ? 'Would save ' + pick.emails[0] :
+        row.emails ? 'Emails returned but rejected (contact name does not match the buyer, or undeliverable)' :
+        'Contacts returned, but none has an email' + (row.phones ? ' (phones only)' : '');
+    } else row.verdict = item || apnOf_(inv) ? 'DealMachine could not find this property' : 'No address or parcel number to look up';
+    out.rows.push(row);
+  });
+  return out;
+}
