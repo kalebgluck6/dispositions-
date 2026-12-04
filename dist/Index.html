@@ -1129,6 +1129,7 @@ const SRC_HELP = {
   cash: 'Investors who recently bought with cash in your area. Export recent cash sales from PropStream, BatchLeads, PropertyRadar, DealMachine or your county records into a Google Sheet. Each day the system groups the sales by owner and builds their buy box from what they bought. Owners without an email are held until you add one (skip trace).',
   dealmachine: 'Active investors found in recorded sales across all your areas: properties that sold in the last few days where the buyer paid cash (no mortgage) or used a hard-money lender and doesn\'t live there, plus builders buying residential land and lots. DealMachine also supplies the owner\'s phone and email. Each run only pulls new sales, so credits stay low.',
   watch: '',
+  portfolio: 'Every serious landlord and short-term rental operator in your markets, from free public property records: owners of 3+ rental properties in Norfolk, Virginia Beach, Portsmouth, Suffolk, Newport News, Isle of Wight, Williamsburg, James City, Gloucester, York, Richmond and northeast NC, plus Virginia Beach short-term rental license holders. Government, banks, nonprofits, HOAs, timeshares and home builders are left out. Each run adds the next batch, best investors first, and skips anyone already in your list. The database refreshes weekly to pick up new owners.',
   county: 'Free public records from the City of Norfolk: every recorded property sale with the buyer, date and price, updated daily. Each investor purchase is logged in the "Purchase Ledger" sheet. A buyer is only added once they reach the "serious investors only" rule in the Public Records card (default: 2+ purchases in 90 days). They usually have no email, so skip trace them before approving.',
   gmail: 'People who email you asking to get on your list ("add me to your buyers list", "send me deals", "cash buyer"…). Their name, phone, markets, price range and strategy are read from the email.'
 };
@@ -1203,6 +1204,16 @@ VIEWS.intake = {
         '<div class="row"><button class="btn sm primary" data-act="intakeSave" data-src="skiptrace">Save</button><button class="btn sm" data-act="skipTraceAll"' + ((sk.hasKey || (sk.web || {}).hasKey) && sk.waiting ? '' : ' disabled') + '>Skip trace ' + (sk.waiting || 0) + ' buyer' + (sk.waiting === 1 ? '' : 's') + ' missing an email now</button></div>' +
         (lr && lr.status === 'error' ? '<div class="small" style="color:#FF9A95">Last run error: ' + esc(lr.note) + '</div>' : sk.last && sk.last.note ? '<div class="small muted">Last skip trace (' + esc(ago(sk.last.at)) + '): ' + esc(sk.last.note) + '</div>' : '') +
         '</div></div>';
+    }
+    {
+      const pf = st.portfolio || {};
+      h += '<div style="margin-bottom:18px">' + srcCard('portfolio', 'Investor Database: Landlords & Short-Term Rental Operators (Free)',
+        '<div class="grid g4">' +
+          '<div class="field"><label>Investors in database</label><div style="padding:9px 0;font-size:20px">' + (pf.size || 0).toLocaleString() + (pf.building ? ' <span class="small muted">building…</span>' : '') + '</div></div>' +
+          '<div class="field"><label>Not added yet</label><div style="padding:9px 0;font-size:20px">' + (pf.remaining || 0).toLocaleString() + '</div></div>' +
+          cfg('INTAKE_PORTFOLIO_PER_RUN', 'Added each run', 'number') + cfg('INTAKE_PORTFOLIO_MIN', 'Company owns at least (properties)', 'number') + '</div>' +
+        (pf.builtAt ? '<div class="small muted">Database refreshed ' + esc(ago(pf.builtAt)) + '. ' + (pf.errors && pf.errors.length ? '<span style="color:var(--amber)">Some areas were unavailable: ' + esc(pf.errors.join('; ')) + '</span>' : '') + '</div>' : '<div class="small muted">The database is built on the first run (takes one or two runs), then buyers start arriving.</div>') +
+        '<div class="row"><button class="btn sm primary" data-act="intakeSave" data-src="portfolio">Save</button><button class="btn sm ghost" data-act="pfRebuild">Refresh database on next run</button></div>') + '</div>';
     }
     h += '<div class="grid" style="margin-bottom:18px;grid-template-columns:1.35fr 1fr;align-items:start">' +
       srcCard('dealmachine', 'DealMachine: Active Cash, Hard-Money & Land Buyers',
@@ -1299,7 +1310,7 @@ async function skipTraceCall(el, ids) {
     render();
   } catch (e) { fail(e); el.disabled = false; el.innerHTML = old; }
 }
-const INTAKE_KEYS = { form: 'INTAKE_FORM_ON', sheet: 'INTAKE_SHEET_ON', cash: 'INTAKE_CASH_ON', gmail: 'INTAKE_GMAIL_ON', dealmachine: 'INTAKE_DM_ON', county: 'INTAKE_COUNTY_ON', watch: 'INTAKE_WATCH_ON' };
+const INTAKE_KEYS = { form: 'INTAKE_FORM_ON', sheet: 'INTAKE_SHEET_ON', cash: 'INTAKE_CASH_ON', gmail: 'INTAKE_GMAIL_ON', dealmachine: 'INTAKE_DM_ON', county: 'INTAKE_COUNTY_ON', watch: 'INTAKE_WATCH_ON', portfolio: 'INTAKE_PORTFOLIO_ON' };
 
 async function intakeStatus(ids, status) {
   const tier = status === 'Active' ? (($('#approveTier') || {}).value || '') : '';
@@ -1874,6 +1885,9 @@ const ACT = {
     const done = () => toast('Signup link copied.');
     if (navigator.clipboard) navigator.clipboard.writeText(i.value).then(done).catch(() => { try { document.execCommand('copy'); done(); } catch (e) { toast('Select the link and copy it.', 'warn'); } });
     else { try { document.execCommand('copy'); done(); } catch (e) { toast('Select the link and copy it.', 'warn'); } }
+  },
+  pfRebuild: async el => {
+    try { S.intake = await api('rebuildInvestorDatabase'); toast('The investor database will refresh on the next run.'); render(); } catch (e) { fail(e); }
   },
   pxSaveKey: async el => {
     const k = $('#pxKey').value.trim();

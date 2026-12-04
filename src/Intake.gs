@@ -20,8 +20,13 @@ var INTAKE_SOURCES = {
   gmail: { label: 'Gmail inquiry', setting: 'INTAKE_GMAIL_ON' },
   dealmachine: { label: 'DealMachine (recent sales)', setting: 'INTAKE_DM_ON' },
   county: { label: 'County records (Norfolk)', setting: 'INTAKE_COUNTY_ON' },
-  watch: { label: 'Public records (Hampton Roads, Richmond, NC)', setting: 'INTAKE_WATCH_ON' }
+  watch: { label: 'Public records (Hampton Roads, Richmond, NC)', setting: 'INTAKE_WATCH_ON' },
+  portfolio: { label: 'Investor database (public records)', setting: 'INTAKE_PORTFOLIO_ON' }
 };
+
+/** Apps Script stops a run after 6 minutes: everything budgets against one run clock. */
+var _runStart = 0;
+function runTimeLeft_() { return 330000 - (Date.now() - (_runStart || Date.now())); }
 
 var BUYER_FORM_Q = {
   first: 'First name',
@@ -510,11 +515,12 @@ function gmailLeads_(ctx) {
 
 /** Resolved at run time so file order in the Apps Script project doesn't matter. */
 function intakeRunner_(k) {
-  return { form: formLeads_, sheet: sheetLeads_, cash: cashLeads_, gmail: gmailLeads_, dealmachine: dmLeads_, county: countyLeads_, watch: watchLeads_ }[k];
+  return { form: formLeads_, sheet: sheetLeads_, cash: cashLeads_, gmail: gmailLeads_, dealmachine: dmLeads_, county: countyLeads_, watch: watchLeads_, portfolio: portfolioLeads_ }[k];
 }
 
 /** Caller must hold the lock (or use runBuyerIntake). */
 function runIntakeSources_(sources, sendSummary) {
+  if (!_runStart) _runStart = Date.now();
   var s = getSettings_();
   var ctx = intakeCtx_();
   var results = {};
@@ -603,6 +609,7 @@ function getIntakeStatus() {
     log: log,
     sources: Object.keys(INTAKE_SOURCES).map(function (k) { return { key: k, label: INTAKE_SOURCES[k].label, on: bool_(s[INTAKE_SOURCES[k].setting]) }; }),
     skipTrace: skipTraceStatus_(),
+    portfolio: portfolioStatus_(),
     dm: { hasKey: !!dmKey_(), keyHint: dmKey_() ? '…' + dmKey_().slice(-4) : '', creditsThisMonth: dmCreditsUsed_(), cap: parseInt(s.INTAKE_DM_MONTHLY_CAP, 10) || 0 },
     areas: DM_AREAS,
     watch: watchStatus_(),

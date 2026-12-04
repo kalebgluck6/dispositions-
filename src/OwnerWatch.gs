@@ -305,6 +305,7 @@ function scheduleOwnerWatch_() {
 /** Trigger: continues long first-time scans (large cities take a few runs). */
 function runOwnerWatch() {
   deleteTriggers_('runOwnerWatch');
+  if (!_runStart) _runStart = Date.now();
   return withLock_(function () {
     var ctx = intakeCtx_();
     ctx.cur = { added: 0, updated: 0, duplicate: 0, skipped: 0 };

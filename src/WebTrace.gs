@@ -131,7 +131,7 @@ function webTraceRun_(ids) {
   var today = fmtDate_(new Date(), 'MMM d, yyyy');
   var started = Date.now();
   for (var i = 0; i < cands.length; i++) {
-    if (Date.now() - started > 240000) { out.note = 'Time limit — the rest continue on the next run. '; break; }
+    if (Date.now() - started > 240000 || runTimeLeft_() < 30000) { out.note = 'Time limit — the rest continue on the next run. '; break; }
     var inv = cands[i];
     var json = pxFetch_({ query: webQueries_(inv), max_results: 10, country: 'US' });
     pxAddUsed_(1);

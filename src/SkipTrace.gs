@@ -205,7 +205,7 @@ function skipTraceRun_(ids) {
   cands.forEach(function (c) { byId[c.id] = c; });
 
   PropertiesService.getScriptProperties().setProperty('ST_OWNER_FIX', '1');
-  var stale = {};
+  var stale = {}, tried = {};
   var passDm = function (list, mailingAsProperty) {
     var items = [];
     list.forEach(function (inv) {
@@ -213,7 +213,9 @@ function skipTraceRun_(ids) {
       if (it) items.push({ id: inv.id, item: it });
     });
     for (var i = 0; i < items.length; i += 50) {
+      if (runTimeLeft_() < 45000) break;   // finish before Apps Script's time limit; the rest continue next run
       var chunk = items.slice(i, i + 50);
+      chunk.forEach(function (c) { tried[c.id] = true; });
       var json = dmFetch_('post', '/enrichment/address', { data: chunk.map(function (c) { return c.item; }), anchor: 'people', contact_audience: 'owners', fields: ['owner_1_full_name'] });
       dmAddCredits_((json.credits && Number(json.credits.used)) || 0);
       var found = 0;
@@ -236,7 +238,9 @@ function skipTraceRun_(ids) {
     var reqs = [];
     list.forEach(function (inv) { var r = skipTraceRequest_(inv, mailingAsProperty); if (r) reqs.push(r); });
     for (var i = 0; i < reqs.length; i += BD_BATCH) {
+      if (runTimeLeft_() < 45000) break;
       var chunk = reqs.slice(i, i + BD_BATCH);
+      chunk.forEach(function (c) { tried[c.requestId] = true; });
       var json = bdFetch_({ requests: chunk, options: { includeTCPABlacklistedPhones: false, prioritizeMobilePhones: true } });
       var data = (json.result && json.result.data) || [];
       var meta = (json.result && json.result.meta && json.result.meta.results) || {};
@@ -262,8 +266,10 @@ function skipTraceRun_(ids) {
 
   var today = fmtDate_(new Date(), 'MMM d, yyyy');
   var via = provider === 'dealmachine' ? ' (DealMachine)' : ' (BatchData)';
+  var notReached = 0;
   cands.forEach(function (inv) {
     var r = results[inv.id], f = { skipTraced: new Date(), updated: new Date() };
+    if (skipTraceRequest_(inv, false) && !tried[inv.id] && !r) { notReached++; return; }   // ran out of time: tried next run
     if (!skipTraceRequest_(inv, false)) {
       out.skipped++;
       f.skipTraceResult = 'No usable address to skip trace';
@@ -291,7 +297,7 @@ function skipTraceRun_(ids) {
     out.traced++;
   });
   out.note = out.traced + ' skip traced' + via + ': ' + out.emails + ' emails, ' + out.phones + ' phones found' + (out.noMatch ? ', ' + out.noMatch + ' no match' : '') +
-    (sent < cands.length ? ', ' + (cands.length - sent) + ' without an address' : '');
+    (sent < cands.length ? ', ' + (cands.length - sent) + ' without an address' : '') + (notReached ? ', ' + notReached + ' continue next run' : '');
   setSetting_('LAST_SKIPTRACE', JSON.stringify({ at: new Date().toISOString(), note: out.note }));
   return out;
 }
