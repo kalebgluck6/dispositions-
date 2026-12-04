@@ -29,7 +29,7 @@ M.fetchHandler = (url) => {
   if (url.includes('geo.hrsd.com') && p.groupByFieldsForStatistics) {
     const fips = (p.where.match(/FIPS='(\d+)'/) || [])[1];
     assert(/HAVING|having/.test(url) || p.having, 'server-side owner counts');
-    return { code: 200, body: { features: (hr[fips] || []).map(r => ({ attributes: { OWNERNME1: r[0], MLADDRESS: r[1], MLCITY: r[2], MLSTATE: r[3], MLZIP5: r[4], N: r[5], AVGV: r[6] } })) } };
+    return { code: 200, body: { features: (hr[fips] || []).map((r, i) => ({ attributes: { OWNERNME1: r[0], MLADDRESS: r[1], MLCITY: r[2], MLSTATE: r[3], MLZIP5: r[4], N: r[5], AVGV: r[6], APN: fips + '-P' + i, ADDR: '000' + (12 + i) + ' OAK ST' } })) } };
   }
   if (url.includes('k3vhq11XkBNeeOfM') && p.groupByFieldsForStatistics) return { code: 200, body: { features: [{ attributes: { OwnerName: 'RVA RENTAL HOMES LLC C/O ACME MGMT', MailAddress: '500 E MAIN ST', MailCity: 'RICHMOND', MailState: 'VA', MailZip: '23219', n: 9, avgv: 210000 } }] } };
   if (url.includes('nconemap.gov') && p.groupByFieldsForStatistics) return { code: 200, body: { features: [{ attributes: { ownname: 'ALBEMARLE RENTALS LLC', mailadd: 'PO BOX 9', mcity: 'ELIZABETH CITY', mstate: 'NC', mzip: '27909', stcntyfips: '37139', n: 6 } }, { attributes: { ownname: 'NATIONAL AUDUBON SOCIETY', mailadd: '1', mcity: 'X', mstate: 'NY', mzip: '1', stcntyfips: '37053', n: 60 } }] } };
@@ -155,6 +155,31 @@ step('fast approve / reject: only the changed buyers come back; buyers without e
   g.reviewBuyers([noEmail.id], 'Inactive');
   assert.strictEqual(g.listInvestors().find(i => i.id === noEmail.id).status, 'Inactive');
   assert(!M.isLocked());
+});
+
+step('every database buyer carries a property they own, so skip tracing can find them', () => {
+  const tw = g.listInvestors().find(i => /Tidewater Rentals/.test(i.company));
+  assert.strictEqual(tw.lastPurchaseAddress, '12 Oak St, Virginia Beach, VA', tw.lastPurchaseAddress);
+  assert(/apn:51810:810-P0/.test(tw.recordRef), tw.recordRef);
+  const nfk = g.listInvestors().find(i => /Baro/.test(i.company));
+  assert(nfk, 'Norfolk owner present');
+});
+
+step('buyers added before this update get an address and are queued to be skip traced again', () => {
+  const t = g.readTable_('Investors');
+  const tw = t.rows.find(i => /Tidewater Rentals/.test(i.company));
+  g.updateObject_('Investors', tw._row, { lastPurchaseAddress: '', recordRef: '', skipTraced: new Date(), skipTraceResult: 'No usable address to skip trace' });
+  const st = JSON.parse(g.PropertiesService.getScriptProperties().getProperty('PF_STATE')); st.builtAt = 0;
+  g.PropertiesService.getScriptProperties().setProperty('PF_STATE', JSON.stringify(st));
+  g.saveSettings({ INTAKE_PORTFOLIO_ON: 'TRUE' });
+  g.runBuyerIntake();
+  const after = g.listInvestors().find(i => i.id === tw.id);
+  assert.strictEqual(after.lastPurchaseAddress, '12 Oak St, Virginia Beach, VA');
+  assert(/apn:51810:/.test(after.recordRef));
+  assert.strictEqual(after.skipTraceResult, '', 'queued again');
+  assert(!after.skipTraced);
+  const bd = g.getIntakeStatus().skipTrace.breakdown;
+  assert(bd.total > 0 && bd.notYet > 0, JSON.stringify(bd));
 });
 
 console.log('\n' + passed + ' passed' + (process.exitCode ? ', SOME FAILED' : '') + '\n');

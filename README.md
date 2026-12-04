@@ -361,6 +361,8 @@ About 7,300 investors as of December 2026.
 * **No duplicates:** nobody is added twice, and anyone already in your list is skipped.
 * **Weekly refresh:** the database rebuilds weekly to pick up new owners and buyers. Once everyone has been added, pulls add only investors who are new since the last refresh.
 
+**Skip tracing database buyers:** each investor is stored with a property they own (street address, plus the parcel number where available) so DealMachine can look them up. It tries the address first and then the parcel number; Richmond has parcel numbers only. Up to 250 buyers are skip traced per run. The **Skip Trace** card shows why buyers waiting for review still have no email: not tried yet, no address, no match, previous owner still on record, or phone only.
+
 **Approving and rejecting** in New Buyers is instant. The row updates right away, the save runs in the background, and repeated clicks are ignored. New Buyers shows 100 at a time; use **Show 100 more** for the rest.
 
 ### Free public records: Hampton Roads, Richmond & NE North Carolina

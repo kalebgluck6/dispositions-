@@ -240,6 +240,7 @@ function addLead_(ctx, sourceLabel, lead, ref, details) {
   rec.purchaseCount = lead.purchaseCount || '';
   rec.lastPurchase = lead.lastPurchase || '';
   rec.lastPurchaseAddress = str_(lead.lastPurchaseAddress);
+  rec.recordRef = str_(lead.recordRef);
   ctx.adds.push(rec);
   if (email) ctx.byEmail[email] = rec;
   if (key) ctx.byKey[key] = rec;

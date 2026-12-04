@@ -72,7 +72,8 @@ var INVESTOR_MAP = {
   lastPurchaseAddress: 'Last Purchase Address',
   skipTraced: 'Skip Traced On',
   skipTraceResult: 'Skip Trace Result',
-  webSearched: 'Web Searched On'
+  webSearched: 'Web Searched On',
+  recordRef: 'Record Ref'
 };
 
 var DEAL_MAP = {
@@ -281,7 +282,7 @@ SCHEMAS[SHEET.LEDGER] = LEDGER_MAP;
 
 /** Columns that must be stored as plain text (zip codes, phones, IDs, dates-as-text). */
 var TEXT_COLUMNS = {};
-TEXT_COLUMNS[SHEET.INVESTORS] = ['Investor ID', 'Phone', 'POF Expires', 'Preferred Zip Codes'];
+TEXT_COLUMNS[SHEET.INVESTORS] = ['Investor ID', 'Phone', 'POF Expires', 'Preferred Zip Codes', 'Record Ref', 'Last Purchase Address'];
 TEXT_COLUMNS[SHEET.DEALS] = ['Deal ID', 'Zip', 'Closing Date', 'Photo IDs', 'Lot Size', 'Offer Deadline', 'Parcel ID', 'Pipeline Stage'];
 TEXT_COLUMNS[SHEET.LOG] = ['Log ID', 'Job ID', 'Deal ID', 'Investor ID'];
 TEXT_COLUMNS[SHEET.RESPONSES] = ['Response ID', 'Deal ID', 'Investor ID', 'Message ID'];
@@ -384,7 +385,7 @@ var DEFAULT_SETTINGS = [
   ['INTAKE_ACTIVE_MIN_BUYS', '2', 'Serious investors only: a public-records buyer is added once they have bought at least this many properties…'],
   ['INTAKE_ACTIVE_DAYS', '90', '…within this many days.'],
   ['SKIPTRACE_ON', 'TRUE', 'Automatically skip trace new buyers who have no email (needs a BatchData API key).'],
-  ['SKIPTRACE_MAX_PER_RUN', '100', 'Most buyers skip traced in one run.'],
+  ['SKIPTRACE_MAX_PER_RUN', '250', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
   ['INTAKE_PORTFOLIO_ON', 'TRUE', 'Investor database: add portfolio landlords and short-term rental operators from public records every run.'],
   ['INTAKE_PORTFOLIO_PER_RUN', '500', 'How many investors from the database are added each run.'],

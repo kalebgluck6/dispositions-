@@ -32,6 +32,14 @@ var PF_STEPS = [
   { key: 'yorkbuyers', label: 'York County recent buyers', kind: 'yorkbuyers' }
 ];
 var PF_BUYER_DAYS = 730;   // recent buyers: purchases in the last 2 years
+var PF_PLACES = { '810': 'Virginia Beach', '740': 'Portsmouth', '800': 'Suffolk', '700': 'Newport News', '093': 'Isle of Wight County', '830': 'Williamsburg', '095': 'James City County', '073': 'Gloucester County', '199': 'York County' };
+var PF_NC_COUNTY_NAMES = { '37139': 'Pasquotank County', '37029': 'Camden County', '37053': 'Currituck County', '37143': 'Perquimans County', '37041': 'Chowan County' };
+var PF_MAX = function (field, as) { return { statisticType: 'max', onStatisticField: field, outStatisticFieldName: as }; };
+/** "0123 MAIN ST" → "123 Main St"; parcels without a street number give no address. */
+function pfStreet_(x) {
+  var t = str_(x).replace(/\s+/g, ' ').replace(/^0+(?=\d)/, '');
+  return /^[1-9]\d*[A-Z]?\s+\S/i.test(t) ? titleCase_(t) : '';
+}
 var PF_NC_COUNTIES = { '37139': 'Elizabeth City', '37029': 'Camden', '37053': 'Currituck', '37143': 'Hertford', '37041': 'Edenton' };
 var PF_VB_STR_URL = 'https://services2.arcgis.com/CyVvlIiUfRBmMQuu/arcgis/rest/services/Short_Term_Rental_Business_Licesnse/FeatureServer/0';
 
@@ -90,47 +98,53 @@ function pfArcGroups_(url, where, fields, countField, valueField, minCount, extr
 function pfStep_(step) {
   if (step.kind === 'hrgeo') {
     return pfArcGroups_(HRGEO_URL, "FIPS='" + step.fips + "' AND " + (step.noValues ? 'PSTLADDRESS IS NOT NULL' : 'IMPVALUE > 0'),
-      ['OWNERNME1', 'MLADDRESS', 'MLCITY', 'MLSTATE', 'MLZIP5'], 'OBJECTID', step.noValues ? '' : 'TOTVALUE').map(function (a) {
-      return { name: a.ownernme1, mailing: mailing_(a.mladdress, a.mlcity, a.mlstate, a.mlzip5), n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: step.label };
+      ['OWNERNME1', 'MLADDRESS', 'MLCITY', 'MLSTATE', 'MLZIP5'], 'OBJECTID', step.noValues ? '' : 'TOTVALUE', 2, [PF_MAX('PARCELID', 'apn'), PF_MAX('PSTLADDRESS', 'addr')]).map(function (a) {
+      var st = pfStreet_(a.addr);
+      return { name: a.ownernme1, mailing: mailing_(a.mladdress, a.mlcity, a.mlstate, a.mlzip5), n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: step.label,
+        addr: st ? st + ', ' + PF_PLACES[step.fips] + ', VA' : '', apn: a.apn ? '51' + step.fips + ':' + String(a.apn).trim() : '' };
     });
   }
   if (step.kind === 'richmond') {
     var rv = WATCH_SOURCES.filter(function (w) { return w.key === 'richmond'; })[0];
-    return pfArcGroups_(rv.url, 'DwellingValue > 0', ['OwnerName', 'MailAddress', 'MailCity', 'MailState', 'MailZip'], 'OBJECTID', 'TotalValue').map(function (a) {
-      return { name: a.ownername, mailing: mailing_(a.mailaddress, a.mailcity, a.mailstate, a.mailzip), n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: 'Richmond' };
+    return pfArcGroups_(rv.url, 'DwellingValue > 0', ['OwnerName', 'MailAddress', 'MailCity', 'MailState', 'MailZip'], 'OBJECTID', 'TotalValue', 2, [PF_MAX('PIN', 'apn')]).map(function (a) {
+      return { name: a.ownername, mailing: mailing_(a.mailaddress, a.mailcity, a.mailstate, a.mailzip), n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: 'Richmond', addr: '', apn: a.apn ? '51760:' + String(a.apn).trim() : '' };
     });
   }
   if (step.kind === 'nc') {
     var codes = Object.keys(PF_NC_COUNTIES).map(function (c) { return "'" + c + "'"; }).join(',');
-    return pfArcGroups_(NCONEMAP_URL, 'stcntyfips IN (' + codes + ') AND improvval > 0', ['ownname', 'mailadd', 'mcity', 'mstate', 'mzip', 'stcntyfips'], 'objectid', 'parval').map(function (a) {
-      return { name: a.ownname, mailing: mailing_(a.mailadd, a.mcity, a.mstate, a.mzip), n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: PF_NC_COUNTIES[a.stcntyfips] || 'Elizabeth City' };
+    return pfArcGroups_(NCONEMAP_URL, 'stcntyfips IN (' + codes + ') AND improvval > 0', ['ownname', 'mailadd', 'mcity', 'mstate', 'mzip', 'stcntyfips'], 'objectid', 'parval', 2, [PF_MAX('siteadd', 'addr'), PF_MAX('parno', 'apn')]).map(function (a) {
+      var st = pfStreet_(a.addr);
+      return { name: a.ownname, mailing: mailing_(a.mailadd, a.mcity, a.mstate, a.mzip), n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: PF_NC_COUNTIES[a.stcntyfips] || 'Elizabeth City',
+        addr: st ? st + ', ' + (PF_NC_COUNTY_NAMES[a.stcntyfips] || 'Pasquotank County') + ', NC' : '', apn: a.apn ? a.stcntyfips + ':' + String(a.apn).trim() : '' };
     });
   }
   if (step.kind === 'norfolk') {
     var url = 'https://data.norfolk.gov/resource/' + norfolkDataset_() + '.json?' + [
-      '$select=' + encodeURIComponent('owner,count(parcel_id) as n,avg(current_total_value) as avgv'),
+      '$select=' + encodeURIComponent("owner,count(parcel_id) as n,avg(current_total_value) as avgv,max(property_street_number || ' ' || property_street_name || ' ' || property_street_type || '|' || property_zip) as addr"),
       '$where=' + encodeURIComponent("property_use in ('Single Family - Detached','Single Family - Attached','Condominium','Duplex','Triplex','Fourplex','Apartment','Residential')"),
       '$group=owner', '$having=' + encodeURIComponent('count(parcel_id) >= 2'), '$order=' + encodeURIComponent('n DESC'), '$limit=20000'].join('&');
     var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) throw new Error('Norfolk open data unavailable (' + res.getResponseCode() + ').');
-    return JSON.parse(res.getContentText()).map(function (a) { return { name: a.owner, mailing: '', n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: 'Norfolk' }; });
+    return JSON.parse(res.getContentText()).map(function (a) { return { name: a.owner, mailing: '', n: Number(a.n) || 0, avgv: Number(a.avgv) || 0, city: 'Norfolk', addr: pfNorfolkAddr_(a.addr) }; });
   }
   if (step.kind === 'nfkbuyers') {
     var since = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
     var u2 = 'https://data.norfolk.gov/resource/' + norfolkDataset_() + '.json?' + [
-      '$select=' + encodeURIComponent('owner,count(parcel_id) as n,max(transfer_date) as last'),
+      '$select=' + encodeURIComponent("owner,count(parcel_id) as n,max(transfer_date) as last,max(property_street_number || ' ' || property_street_name || ' ' || property_street_type || '|' || property_zip) as addr"),
       '$where=' + encodeURIComponent("transfer_date >= '" + since + "' AND consideration >= 15000"),
       '$group=owner', '$order=' + encodeURIComponent('n DESC'), '$limit=50000'].join('&');
     var r2 = UrlFetchApp.fetch(u2, { muteHttpExceptions: true });
     if (r2.getResponseCode() !== 200) throw new Error('Norfolk open data unavailable (' + r2.getResponseCode() + ').');
-    return JSON.parse(r2.getContentText()).map(function (a) { return { name: a.owner, mailing: '', buys: Number(a.n) || 0, last: String(a.last || '').slice(0, 10), city: 'Norfolk' }; });
+    return JSON.parse(r2.getContentText()).map(function (a) { return { name: a.owner, mailing: '', buys: Number(a.n) || 0, last: String(a.last || '').slice(0, 10), city: 'Norfolk', addr: pfNorfolkAddr_(a.addr) }; });
   }
   if (step.kind === 'yorkbuyers') {
     var yk = WATCH_SOURCES.filter(function (w) { return w.key === 'york'; })[0];
     var since2 = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
     return pfArcGroups_(yk.url, "transferDate >= DATE '" + since2 + "' AND consideration >= 15000", ['ownerName', 'ownerAddress1', 'ownerCity', 'ownerState', 'ownerZip'], 'OBJECTID', '', 1,
-      [{ statisticType: 'max', onStatisticField: 'transferDate', outStatisticFieldName: 'last' }]).map(function (a) {
-      return { name: a.ownername, mailing: mailing_(a.owneraddress1, a.ownercity, a.ownerstate, a.ownerzip), buys: Number(a.n) || 0, last: a.last ? fmtDate_(new Date(a.last), 'yyyy-MM-dd') : '', city: 'Yorktown' };
+      [PF_MAX('transferDate', 'last'), PF_MAX('ADDRESS', 'addr')]).map(function (a) {
+      var st = pfStreet_(a.addr);
+      return { name: a.ownername, mailing: mailing_(a.owneraddress1, a.ownercity, a.ownerstate, a.ownerzip), buys: Number(a.n) || 0, last: a.last ? fmtDate_(new Date(a.last), 'yyyy-MM-dd') : '', city: 'Yorktown',
+        addr: st ? st + ', York County, VA' : '' };
     });
   }
   if (step.kind === 'vbstr') {
@@ -157,19 +171,27 @@ function pfStep_(step) {
         g.mailing = mailing_(a.Mailing_Address_Street, m ? m[1] : a.Mailing_Address_City_State_Zipcode, m ? m[2] : '', m ? m[3] : '');
       }
     });
-    return Object.keys(by).map(function (k) { var g = by[k]; return { name: g.name, mailing: g.mailing, n: 0, str: Object.keys(g.addrs).length, ex: g.ex, city: 'Virginia Beach' }; });
+    return Object.keys(by).map(function (k) { var g = by[k]; var st = pfStreet_(g.ex[0]); return { name: g.name, mailing: g.mailing, n: 0, str: Object.keys(g.addrs).length, ex: g.ex, city: 'Virginia Beach', addr: st ? st + ', Virginia Beach, VA' : '' }; });
   }
   return [];
 }
 
 /** Merges step rows into the pool (by owner). */
+function pfNorfolkAddr_(x) {
+  var parts = str_(x).split('|'), st = pfStreet_(parts[0]), zip = String(parts[1] || '').slice(0, 5);
+  return st ? st + ', Norfolk, VA' + (/^\d{5}$/.test(zip) ? ' ' + zip : '') : '';
+}
+
 function pfMerge_(pool, rows) {
   rows.forEach(function (r) {
     var name = pfCleanName_(r.name);
     if (pfExcluded_(name)) return;
     if (r.avgv && r.avgv > 1500000) return;   // apartment complexes and commercial owners
     var k = normKey_(name);
-    var p = pool[k] || (pool[k] = { name: name, mailing: '', n: 0, str: 0, buys: 0, last: '', cities: {}, ex: [], avgv: 0, vn: 0 });
+    var p = pool[k] || (pool[k] = { name: name, mailing: '', n: 0, str: 0, buys: 0, last: '', cities: {}, ex: [], avgv: 0, vn: 0, addr: '', apn: '' });
+    // a property this investor owns (for skip tracing): street address and / or parcel number
+    if (!p.addr && r.addr) p.addr = r.addr;
+    if (!p.apn && r.apn) p.apn = r.apn;
     if (r.buys) {
       // a company buying in the last 2 years is an investor; an individual needs 2+ purchases
       if (!isCompany_(name) && r.buys < 2) { if (!p.n && !p.str && !p.buys) delete pool[k]; return; }
@@ -239,6 +261,7 @@ function pfLead_(p) {
     categories: catList.join(', '), markets: cities.join(', '), propertyTypes: 'Single Family, Multi-Family (2-4)',
     minPrice: avg ? Math.max(25000, Math.floor(avg * 0.4 / 5000) * 5000) : '', maxPrice: avg ? Math.ceil(avg * 1.3 / 5000) * 5000 : '',
     criteria: why.join('. ') + '.', purchases: '', purchaseCount: '',
+    lastPurchaseAddress: p.addr || '', recordRef: ['pf:' + p.key, p.apn ? 'apn:' + p.apn : ''].filter(String).join(' | '),
     notes: 'Found in public property records (investor database). Needs an email address before approval (skip trace this owner).'
   };
 }
@@ -252,6 +275,7 @@ function portfolioLeads_(ctx, howMany) {
   var st = pfState_();
   if (!ready) return 'Building the investor database (' + (st.building ? 'in progress' : 'starting') + '): buyers start arriving on the next run.';
   var pool = readJsonFile_(st.poolId) || [];
+  if (st.backfilled !== st.builtAt) { pfBackfill_(pool); st.backfilled = st.builtAt; pfSave_(st); }
   var added = 0, skipped = 0;
   for (var i = 0; i < pool.length && added < perRun; i++) {
     var p = pool[i], ref = 'PF:' + p.key;
@@ -302,6 +326,7 @@ function pullInvestorsNow(howMany) {
 
 /** One-time: the defaults became 500 per run and companies with 2+ properties. */
 function portfolioDefaultsUpdate_() {
+  portfolioDefaultsUpdate3_();
   var props = PropertiesService.getScriptProperties();
   if (props.getProperty('PF_DEFAULTS_2')) return;
   var s = getSettings_();
@@ -309,4 +334,48 @@ function portfolioDefaultsUpdate_() {
   if (String(s.INTAKE_PORTFOLIO_MIN) === '3') setSetting_('INTAKE_PORTFOLIO_MIN', '2');
   var st = pfState_(); st.builtAt = 0; pfSave_(st);   // rebuild with the bigger database
   props.setProperty('PF_DEFAULTS_2', new Date().toISOString());
+}
+
+/**
+ * One pass after each database build: buyers added from the database without a property address
+ * get one now (so skip tracing can look them up), and those that skip tracing couldn't find
+ * because of that are queued to be tried again. Whole columns are written at once.
+ */
+function pfBackfill_(pool) {
+  var byKey = {};
+  pool.forEach(function (p) { byKey[p.key] = p; });
+  var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
+  if (last < 2) return 0;
+  var c = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };
+  var need = ['source', 'company', 'firstName', 'lastName', 'email', 'lastPurchaseAddress', 'recordRef', 'skipTraced', 'skipTraceResult'];
+  if (need.some(function (k) { return c(k) < 1; })) return 0;
+  var n = last - 1, col = {};
+  need.forEach(function (k) { col[k] = sh.getRange(2, c(k), n, 1).getValues(); });
+  var label = INTAKE_SOURCES.portfolio.label, fixed = 0, changed = { lastPurchaseAddress: false, recordRef: false, skipTraced: false, skipTraceResult: false };
+  for (var i = 0; i < n; i++) {
+    if (String(col.source[i][0]) !== label || str_(col.email[i][0])) continue;
+    var co = str_(col.company[i][0]), fn = str_(col.firstName[i][0]), ln = str_(col.lastName[i][0]);
+    var p = byKey[normKey_(co)] || byKey[normKey_(ln + ' ' + fn)] || byKey[normKey_(fn + ' ' + ln)];
+    if (!p) continue;
+    var touched = false;
+    if (!str_(col.lastPurchaseAddress[i][0]) && p.addr) { col.lastPurchaseAddress[i][0] = p.addr; changed.lastPurchaseAddress = touched = true; }
+    if (!/apn:/.test(str_(col.recordRef[i][0])) && p.apn) { col.recordRef[i][0] = ['pf:' + p.key, 'apn:' + p.apn].join(' | '); changed.recordRef = touched = true; }
+    if (touched && /usable address|No match|previous owner/.test(str_(col.skipTraceResult[i][0]))) {
+      col.skipTraced[i][0] = ''; col.skipTraceResult[i][0] = ''; changed.skipTraced = changed.skipTraceResult = true;
+    }
+    if (touched) fixed++;
+  }
+  Object.keys(changed).forEach(function (k) {
+    if (changed[k]) sh.getRange(2, c(k), n, 1).setValues(col[k].map(function (r) { return [cellValue_(r[0])]; }));
+  });
+  return fixed;
+}
+
+/** One-time: skip trace more buyers per run, and rebuild the database with property addresses. */
+function portfolioDefaultsUpdate3_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('PF_DEFAULTS_3')) return;
+  if (String(getSettings_().SKIPTRACE_MAX_PER_RUN) === '100') setSetting_('SKIPTRACE_MAX_PER_RUN', '250');
+  var st = pfState_(); st.builtAt = 0; pfSave_(st);
+  props.setProperty('PF_DEFAULTS_3', new Date().toISOString());
 }

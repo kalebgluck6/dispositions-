@@ -107,6 +107,12 @@ function skipTraceRequest_(inv, useMailingAsProperty) {
   return req;
 }
 
+/** Parcel number this buyer owns, from public records: { fips, apn } or null. */
+function apnOf_(inv) {
+  var m = str_(inv.recordRef).match(/apn:(\d{5}):([^|]+)/);
+  return m ? { fips: m[1], apn: m[2].trim() } : null;
+}
+
 /** Picks the best email / phone / contact from a v3 result item. */
 function skipTracePick_(item) {
   var persons = (item && item.persons || []).filter(function (p) { return p && p.deceased !== true; });
@@ -255,6 +261,32 @@ function skipTraceRun_(ids) {
     return reqs.length;
   };
 
+  // DealMachine by parcel number (same answers as by address; one request per county)
+  var passApn = function (list) {
+    var byFips = {};
+    list.forEach(function (inv) { var a = apnOf_(inv); if (a) (byFips[a.fips] = byFips[a.fips] || []).push({ id: inv.id, apn: a.apn }); });
+    Object.keys(byFips).forEach(function (fips) {
+      var items = byFips[fips];
+      for (var i = 0; i < items.length; i += 50) {
+        if (runTimeLeft_() < 45000) return;
+        var chunk = items.slice(i, i + 50);
+        chunk.forEach(function (c) { tried[c.id] = true; });
+        var json = dmFetch_('post', '/enrichment/apn', { data: chunk.map(function (c) { return { apn: c.apn }; }), location: { type: 'county', code: fips },
+          anchor: 'people', contact_audience: 'owners', fields: ['owner_1_full_name'] });
+        dmAddCredits_((json.credits && Number(json.credits.used)) || 0);
+        var found = 0;
+        (json.data || []).forEach(function (item, k) {
+          var id = chunk[k] && chunk[k].id;
+          if (!id || !byId[id] || !item || !item.matched || results[id]) return;
+          if (!sameOwner_(item.owner_1_full_name, byId[id])) { stale[id] = true; return; }
+          var pick = dmSkipPick_(item.contacts, byId[id], true);
+          if (pick.emails.length || pick.phones.length) { results[id] = pick; found++; delete stale[id]; }
+        });
+        bdAddMatches_(found);
+      }
+    });
+  };
+
   var sent = pass(cands, false);
   // second chance: an LLC's mailing address is often its principal's home or office
   var retry = cands.filter(function (c) {
@@ -263,14 +295,16 @@ function skipTraceRun_(ids) {
     return provider !== 'dealmachine' || !(str_(c.company) && ENTITY_RE.test(c.company));
   });
   if (retry.length) pass(retry, true);
+  if (provider === 'dealmachine') passApn(cands.filter(function (c) { return !results[c.id]; }));
 
   var today = fmtDate_(new Date(), 'MMM d, yyyy');
   var via = provider === 'dealmachine' ? ' (DealMachine)' : ' (BatchData)';
   var notReached = 0;
   cands.forEach(function (inv) {
     var r = results[inv.id], f = { skipTraced: new Date(), updated: new Date() };
-    if (skipTraceRequest_(inv, false) && !tried[inv.id] && !r) { notReached++; return; }   // ran out of time: tried next run
-    if (!skipTraceRequest_(inv, false)) {
+    var lookable = skipTraceRequest_(inv, false) || (provider === 'dealmachine' && apnOf_(inv));
+    if (lookable && !tried[inv.id] && !r) { notReached++; return; }   // ran out of time: tried next run
+    if (!lookable) {
       out.skipped++;
       f.skipTraceResult = 'No usable address to skip trace';
     } else if (!r) {
@@ -313,6 +347,23 @@ function skipTraceWaiting_() {
   }).length;
 }
 
+/** Why buyers waiting for review still have no email (shown on the Skip Trace card). */
+function skipTraceBreakdown_() {
+  var out = { total: 0, notYet: 0, noAddress: 0, noMatch: 0, previousOwner: 0, phoneOnly: 0, web: 0 };
+  readTable_(SHEET.INVESTORS).rows.forEach(function (r) {
+    if (str_(r.status) !== PENDING_REVIEW || str_(r.email)) return;
+    out.total++;
+    var t = str_(r.skipTraceResult);
+    if (!str_(r.skipTraced)) out.notYet++;
+    else if (/usable address/.test(t)) out.noAddress++;
+    else if (/previous owner/.test(t)) out.previousOwner++;
+    else if (/No email \+ phone/.test(t)) out.phoneOnly++;
+    else out.noMatch++;
+    if (/no email on the web/.test(t)) out.web++;
+  });
+  return out;
+}
+
 function skipTraceStatus_() {
   var s = getSettings_();
   var last = {};
@@ -321,7 +372,7 @@ function skipTraceStatus_() {
   return {
     hasKey: !!skipProvider_(), provider: skipProvider_(), bdKey: !!key, keyHint: key ? '…' + key.slice(-4) : '', on: bool_(s.SKIPTRACE_ON),
     matchesThisMonth: bdMatchesUsed_(), cap: parseInt(s.SKIPTRACE_MONTHLY_CAP, 10) || 0,
-    waiting: skipTraceWaiting_(), last: last,
+    waiting: skipTraceWaiting_(), last: last, breakdown: skipTraceBreakdown_(),
     web: { hasKey: !!pxKey_(), keyHint: pxKey_() ? '…' + pxKey_().slice(-4) : '', on: bool_(s.SKIPTRACE_WEB_ON), used: pxUsed_(), cap: parseInt(s.SKIPTRACE_WEB_MONTHLY_CAP, 10) || 0 }
   };
 }

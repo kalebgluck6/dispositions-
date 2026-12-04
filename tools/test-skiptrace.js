@@ -184,6 +184,25 @@ step('DealMachine connected: buyers missing an email are skip traced with Enrich
   M.fetchHandler = keep;
 });
 
+step('DealMachine by parcel number for buyers without a street address (Richmond)', () => {
+  const keep = M.fetchHandler, calls = [];
+  M.fetchHandler = (url, opts) => {
+    if (url === 'https://api.v2.dealmachine.com/v1/enrichment/apn') {
+      const b = JSON.parse(opts.payload); calls.push(b);
+      return { code: 200, body: { data: b.data.map(d => d.apn === 'W0210164010' ? { input: d, matched: true, owner_1_full_name: 'RIVER CITY RENTALS LLC', contacts: [{ first_name: 'Ana', last_name: 'Diaz', full_name: 'Ana Diaz', is_likely_owner: true, emails: [{ address: 'ana@rivercityrentals.com', verification_status: 'very_likely_deliverable' }], phones: [] }] } : { input: d, matched: false }), credits: { used: 1 } } };
+    }
+    if (url === 'https://api.v2.dealmachine.com/v1/enrichment/address') return { code: 200, body: { data: JSON.parse(opts.payload).data.map(d => ({ input: d, matched: false })), credits: { used: 0 } } };
+    return keep(url, opts);
+  };
+  g.PropertiesService.getScriptProperties().setProperty('DM_API_KEY', 'dm_sk_live_testkey1234');
+  add({ company: 'River City Rentals LLC', mailingAddress: 'PO Box 25989, Richmond, VA 23260', recordRef: 'pf:rivercityrentalsllc | apn:51760:W0210164010', purchaseCount: '' });
+  const r = g.skipTraceNow([inv(/River City Rentals/).id]);
+  assert.strictEqual(inv(/River City Rentals/).email, 'ana@rivercityrentals.com', JSON.stringify(r.result));
+  assert.strictEqual(calls[0].location.code, '51760'); assert.strictEqual(calls[0].data[0].apn, 'W0210164010');
+  g.PropertiesService.getScriptProperties().deleteProperty('DM_API_KEY');
+  M.fetchHandler = keep;
+});
+
 step('Perplexity web search: only emails printed on a real page that names the buyer', () => {
   g.PropertiesService.getScriptProperties().deleteProperty('DM_API_KEY');
   const keep = M.fetchHandler, pxCalls = [];
