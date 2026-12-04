@@ -308,6 +308,16 @@ Each buyer waiting for review who has no email shows **TruePeopleSearch** and **
 
 Paste what you find into **+ Add email** (email and phone) and click **Save**. These sites don't allow automated searches, so the app never searches them on its own.
 
+### Paid skip tracing is off by default
+Public property records never include emails or phone numbers, so every automatic lookup is a paid service (DealMachine credits, BatchData or Perplexity). Paid skip tracing is **off** by default so no DealMachine credits are spent. Turn it on with **Use DealMachine credits** on the Skip Trace card. Connecting a DealMachine key never turns it on by itself. The per-buyer **Skip trace (1 credit)** button and **Test 5 buyers** still use credits when you click them.
+
+With it off, buyers get emails from:
+* sources that come with one: your signup form, Gmail inquiries and Google Sheet lists;
+* the optional Perplexity web search (about $0.005 per buyer);
+* the free TruePeopleSearch / CyberBackgroundChecks links and **+ Add email**.
+
+Every buyer with an email is approved automatically.
+
 ### Web search for emails (Perplexity)
 For buyers still missing an email after skip tracing, the app can search the web for the company or investor, including their website, business listings and investor profiles. It uses Perplexity's Search API, which returns real pages rather than an AI-written answer, so nothing is guessed:
 * **Email must be on the page:** an email is used only when it's printed on a page that also names the buyer.

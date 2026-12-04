@@ -372,7 +372,16 @@ function pfBackfill_(pool) {
 }
 
 /** One-time: skip trace more buyers per run, and rebuild the database with property addresses. */
+/** One-time: paid skip tracing (DealMachine credits) is switched off; turn it back on from the Skip Trace card. */
+function skipCreditsOffUpdate_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('ST_CREDITS_OFF')) return;
+  setSetting_('SKIPTRACE_ON', 'FALSE');
+  props.setProperty('ST_CREDITS_OFF', new Date().toISOString());
+}
+
 function portfolioDefaultsUpdate3_() {
+  skipCreditsOffUpdate_();
   var props = PropertiesService.getScriptProperties();
   if (props.getProperty('PF_DEFAULTS_3')) return;
   if (String(getSettings_().SKIPTRACE_MAX_PER_RUN) === '100') setSetting_('SKIPTRACE_MAX_PER_RUN', '250');

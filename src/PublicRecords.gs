@@ -437,7 +437,7 @@ function saveDealMachineKey(key) {
     throw e;
   }
   // connecting DealMachine turns on its buyer search and automatic skip tracing of buyers missing an email
-  if (!old) { setSetting_('INTAKE_DM_ON', 'TRUE'); setSetting_('SKIPTRACE_ON', 'TRUE'); }
+  if (!old) setSetting_('INTAKE_DM_ON', 'TRUE');   // paid skip tracing stays off until you turn it on
   return getIntakeStatus();
 }
 

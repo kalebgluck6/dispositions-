@@ -390,7 +390,7 @@ var DEFAULT_SETTINGS = [
   ['INTAKE_COUNTY_MIN_PRICE', '20000', 'Ignore county sales below this price.'],
   ['INTAKE_ACTIVE_MIN_BUYS', '2', 'Serious investors only: a public-records buyer is added once they have bought at least this many properties…'],
   ['INTAKE_ACTIVE_DAYS', '90', '…within this many days.'],
-  ['SKIPTRACE_ON', 'TRUE', 'Automatically skip trace new buyers who have no email (needs a BatchData API key).'],
+  ['SKIPTRACE_ON', 'FALSE', 'Automatically skip trace buyers missing an email with DealMachine or BatchData (uses paid credits). Off by default.'],
   ['SKIPTRACE_MAX_PER_RUN', '250', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
   ['INTAKE_AUTO_APPROVE', 'TRUE', 'Approve new buyers automatically as soon as they have an email (from skip tracing, web search, signup or typed in).'],
@@ -5883,7 +5883,16 @@ function pfBackfill_(pool) {
 }
 
 /** One-time: skip trace more buyers per run, and rebuild the database with property addresses. */
+/** One-time: paid skip tracing (DealMachine credits) is switched off; turn it back on from the Skip Trace card. */
+function skipCreditsOffUpdate_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('ST_CREDITS_OFF')) return;
+  setSetting_('SKIPTRACE_ON', 'FALSE');
+  props.setProperty('ST_CREDITS_OFF', new Date().toISOString());
+}
+
 function portfolioDefaultsUpdate3_() {
+  skipCreditsOffUpdate_();
   var props = PropertiesService.getScriptProperties();
   if (props.getProperty('PF_DEFAULTS_3')) return;
   if (String(getSettings_().SKIPTRACE_MAX_PER_RUN) === '100') setSetting_('SKIPTRACE_MAX_PER_RUN', '250');
@@ -6332,7 +6341,7 @@ function saveDealMachineKey(key) {
     throw e;
   }
   // connecting DealMachine turns on its buyer search and automatic skip tracing of buyers missing an email
-  if (!old) { setSetting_('INTAKE_DM_ON', 'TRUE'); setSetting_('SKIPTRACE_ON', 'TRUE'); }
+  if (!old) setSetting_('INTAKE_DM_ON', 'TRUE');   // paid skip tracing stays off until you turn it on
   return getIntakeStatus();
 }
 
@@ -6766,6 +6775,7 @@ function skipTraceNow(ids) {
   try {
     var list = ids && ids.length ? ids : null;
     if (!skipProvider_() && !pxKey_()) throw new Error('Connect DealMachine, BatchData or Perplexity first (Skip Trace card).');
+    if (!list && !bool_(getSettings_().SKIPTRACE_ON) && !pxKey_()) throw new Error('DealMachine skip tracing is off, so no credits are used, and Perplexity is not connected. Turn one of them on in the Skip Trace card, or add emails with + Add email.');
     var r = { status: 'off', traced: 0, emails: 0, phones: 0, note: '' };
     if (skipProvider_()) {
       try { r = skipTraceRun_(list); }

@@ -407,6 +407,7 @@ function skipTraceNow(ids) {
   try {
     var list = ids && ids.length ? ids : null;
     if (!skipProvider_() && !pxKey_()) throw new Error('Connect DealMachine, BatchData or Perplexity first (Skip Trace card).');
+    if (!list && !bool_(getSettings_().SKIPTRACE_ON) && !pxKey_()) throw new Error('DealMachine skip tracing is off, so no credits are used, and Perplexity is not connected. Turn one of them on in the Skip Trace card, or add emails with + Add email.');
     var r = { status: 'off', traced: 0, emails: 0, phones: 0, note: '' };
     if (skipProvider_()) {
       try { r = skipTraceRun_(list); }

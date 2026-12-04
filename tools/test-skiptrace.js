@@ -13,7 +13,9 @@ const step = (name, fn) => {
 };
 console.log('\nSameDayInvestments — skip trace tests\n');
 g.setup();
-g.saveSettings({ INTAKE_FORM_ON: 'FALSE', INTAKE_GMAIL_ON: 'FALSE', INTAKE_COUNTY_ON: 'FALSE', INTAKE_DM_ON: 'FALSE', INTAKE_WATCH_ON: 'FALSE' });
+// paid skip tracing is off by default (no credits spent) — these tests switch it on to cover it
+assert.strictEqual(g.getSettings().values.SKIPTRACE_ON, 'FALSE', 'paid skip tracing off by default');
+g.saveSettings({ INTAKE_FORM_ON: 'FALSE', INTAKE_GMAIL_ON: 'FALSE', INTAKE_COUNTY_ON: 'FALSE', INTAKE_DM_ON: 'FALSE', INTAKE_WATCH_ON: 'FALSE', SKIPTRACE_ON: 'TRUE' });
 
 const KEY = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const calls = [];
