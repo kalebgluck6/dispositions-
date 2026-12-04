@@ -363,7 +363,11 @@ About 7,300 investors as of December 2026.
 
 **Skip tracing database buyers:** each investor is stored with a property they own (street address, plus the parcel number where available) so DealMachine can look them up. It tries the address first and then the parcel number; Richmond has parcel numbers only. Up to 250 buyers are skip traced per run. The **Skip Trace** card shows why buyers waiting for review still have no email: not tried yet, no address, no match, previous owner still on record, or phone only.
 
-**Approving and rejecting** in New Buyers is instant. The row updates right away, the save runs in the background, and repeated clicks are ignored. New Buyers shows 100 at a time; use **Show 100 more** for the rest.
+**Auto-approve (on by default):** a new buyer becomes an approved (Active) investor as soon as they have an email, whether it came from skip tracing, web search, a source that included one, or **+ Add email**. Buyers still missing an email wait in New Buyers. Opted-out buyers are never approved. Turn it off with the **Auto-approve buyers with an email** switch on New Buyers; you can also give auto-approved buyers a tier (**INTAKE_AUTO_TIER** in Settings). Auto-approved buyers receive deals like any other investor, and test mode still sends only to you.
+
+**New Buyers pages:** 100 per page, with Previous / Next and page numbers above and below the list. Approving, rejecting or editing keeps you on the same page and at the same scroll position.
+
+**Approving and rejecting** in New Buyers is instant. The row updates right away, the save runs in the background, and repeated clicks are ignored. 
 
 ### Free public records: Hampton Roads, Richmond & NE North Carolina
 Turned on by default in **New Buyers → Public Records**.

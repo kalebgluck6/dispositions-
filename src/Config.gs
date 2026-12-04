@@ -387,6 +387,8 @@ var DEFAULT_SETTINGS = [
   ['SKIPTRACE_ON', 'TRUE', 'Automatically skip trace new buyers who have no email (needs a BatchData API key).'],
   ['SKIPTRACE_MAX_PER_RUN', '250', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
+  ['INTAKE_AUTO_APPROVE', 'TRUE', 'Approve new buyers automatically as soon as they have an email (from skip tracing, web search, signup or typed in).'],
+  ['INTAKE_AUTO_TIER', '', 'Tier given to automatically approved buyers that have none (blank = leave empty).'],
   ['INTAKE_PORTFOLIO_ON', 'TRUE', 'Investor database: add portfolio landlords and short-term rental operators from public records every run.'],
   ['INTAKE_PORTFOLIO_PER_RUN', '500', 'How many investors from the database are added each run.'],
   ['INTAKE_PORTFOLIO_MIN', '2', 'Companies must own at least this many residential properties (individuals twice as many, at least 4). Companies that bought in the last 2 years are always included.'],

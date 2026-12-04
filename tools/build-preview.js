@@ -219,6 +219,7 @@ const seed = `
   runNightly();
   M.sent = [];
   M.sent = [];
+  if (${process.env.MANY_PENDING ? 'true' : 'false'}) appendObjects_('Investors', Array.from({ length: 250 }, (_, k) => ({ id: 'INV-T' + k, company: 'Test Pending ' + k + ' LLC', status: 'Pending Review', source: 'Investor database (public records)', dateAdded: new Date(Date.now() - k * 60000), markets: 'Norfolk' })));
   window.__SEEDED__ = true;
 })();`;
 

@@ -1722,6 +1722,8 @@ var DEFAULT_SETTINGS = [
   ['SKIPTRACE_ON', 'TRUE', 'Automatically skip trace new buyers who have no email (needs a BatchData API key).'],
   ['SKIPTRACE_MAX_PER_RUN', '250', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
+  ['INTAKE_AUTO_APPROVE', 'TRUE', 'Approve new buyers automatically as soon as they have an email (from skip tracing, web search, signup or typed in).'],
+  ['INTAKE_AUTO_TIER', '', 'Tier given to automatically approved buyers that have none (blank = leave empty).'],
   ['INTAKE_PORTFOLIO_ON', 'TRUE', 'Investor database: add portfolio landlords and short-term rental operators from public records every run.'],
   ['INTAKE_PORTFOLIO_PER_RUN', '500', 'How many investors from the database are added each run.'],
   ['INTAKE_PORTFOLIO_MIN', '2', 'Companies must own at least this many residential properties (individuals twice as many, at least 4). Companies that bought in the last 2 years are always included.'],
@@ -4456,6 +4458,7 @@ function runIntakeSources_(sources, sendSummary) {
   flushIntake_(ctx);
   try { results.skiptrace = skipTraceRun_(); } catch (e) { results.skiptrace = { status: 'error', note: String(e.message || e) }; }
   try { results.websearch = webTraceRun_(); } catch (e) { results.websearch = { status: 'error', note: String(e.message || e) }; }
+  try { var ap = autoApproveSweep_(); results.autoApprove = { status: 'ok', added: ap, note: ap + ' buyers with an email approved automatically' }; } catch (e) { results.autoApprove = { status: 'error', note: String(e.message || e) }; }
   var added = ctx.adds.length + (ctx.reopened || 0);
   var stamp = new Date().toISOString();
   setSetting_('LAST_INTAKE_RUN', stamp);
@@ -4817,6 +4820,40 @@ function reviewBuyers(ids, status, tier) {
     }
     return { updated: changed.length, skippedNoEmail: noEmail, changed: changed };
   } finally { if (locked) lock.releaseLock(); }
+}
+
+/**
+ * Auto-approve: every buyer waiting for review who has a valid email (found by skip tracing, web
+ * search, a source that came with one, or typed in) becomes Active. On by default; switch off with
+ * INTAKE_AUTO_APPROVE. Opted-out buyers are never approved. Whole columns are read and written once.
+ */
+function autoApproveSweep_() {
+  var s = getSettings_();
+  if (!bool_(s.INTAKE_AUTO_APPROVE)) return 0;
+  var tier = str_(s.INTAKE_AUTO_TIER);
+  var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
+  if (last < 2) return 0;
+  var c = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };
+  if (c('status') < 1 || c('email') < 1) return 0;
+  var n = last - 1;
+  var st = sh.getRange(2, c('status'), n, 1).getValues(), em = sh.getRange(2, c('email'), n, 1).getValues();
+  var oo = c('optOut') > 0 ? sh.getRange(2, c('optOut'), n, 1).getValues() : null;
+  var tr = c('tier') > 0 && tier ? sh.getRange(2, c('tier'), n, 1).getValues() : null;
+  var up = c('updated') > 0 ? sh.getRange(2, c('updated'), n, 1).getValues() : null;
+  var count = 0, now = new Date();
+  for (var i = 0; i < n; i++) {
+    if (String(st[i][0]) !== PENDING_REVIEW || !isEmail_(em[i][0]) || (oo && bool_(oo[i][0]))) continue;
+    st[i][0] = 'Active';
+    if (tr && !str_(tr[i][0])) tr[i][0] = tier;
+    if (up) up[i][0] = now;
+    count++;
+  }
+  if (count) {
+    sh.getRange(2, c('status'), n, 1).setValues(st);
+    if (tr) sh.getRange(2, c('tier'), n, 1).setValues(tr);
+    if (up) sh.getRange(2, c('updated'), n, 1).setValues(up);
+  }
+  return count;
 }
 
 // ---- Ledger.gs ----
@@ -5676,6 +5713,7 @@ function runOwnerWatch() {
     if (ctx.adds.length) {
       try { skipTraceRun_(); } catch (e) { /* retried on the next intake run */ }
       try { webTraceRun_(); } catch (e) { /* retried on the next intake run */ }
+      try { autoApproveSweep_(); } catch (e) { /* next run */ }
     }
     return { note: note, added: ctx.adds.length };
   });
@@ -7333,6 +7371,8 @@ function skipTraceNow(ids) {
     r.webEmails = w.emails || 0;
     r.emails = (r.emails || 0) + r.webEmails;
     r.note = [r.note, w.note].filter(String).join(' · ');
+    r.autoApproved = autoApproveSweep_();
+    if (r.autoApproved) r.note += ' · ' + r.autoApproved + ' approved automatically';
     return { result: r, status: getIntakeStatus() };
   });
 }
@@ -7356,6 +7396,10 @@ function setInvestorContact(id, email, phone) {
     if (email) f.email = email;
     if (phone) f.phone = formatPhone_(phone) || phone;
     if (email) f.notes = str_(inv.notes).replace(/\s*Needs an email address before approval \(skip trace this owner\)\.?/, '').trim();
+    if (email && str_(inv.status) === PENDING_REVIEW && bool_(getSettings_().INTAKE_AUTO_APPROVE) && !bool_(inv.optOut)) {
+      f.status = 'Active';
+      if (!str_(inv.tier) && str_(getSettings_().INTAKE_AUTO_TIER)) f.tier = str_(getSettings_().INTAKE_AUTO_TIER);
+    }
     updateObject_(SHEET.INVESTORS, inv._row, f);
     Object.keys(f).forEach(function (k) { inv[k] = f[k]; });
     delete inv._row;
@@ -7656,7 +7700,7 @@ function webTraceRun_(ids) {
         f.skipTraceResult = 'Email found on the web';
         var notes = str_(inv.notes).replace(/\s*Needs an email address before approval \(skip trace this owner\)\.?/, '');
         f.notes = (notes + ' Web search ' + today + ': ' + found[0].email + ' listed on ' + found[0].urls.slice(0, 2).join(', ') +
-          (found.length > 1 ? '; other emails seen: ' + found.slice(1, 3).map(function (x) { return x.email; }).join(', ') : '') + '. Check the page before approving.').trim().slice(0, 1500);
+          (found.length > 1 ? '; other emails seen: ' + found.slice(1, 3).map(function (x) { return x.email; }).join(', ') : '') + '.').trim().slice(0, 1500);
       }
     } else if (!str_(inv.skipTraceResult) || /^No /.test(str_(inv.skipTraceResult))) {
       f.skipTraceResult = (str_(inv.skipTraceResult) ? str_(inv.skipTraceResult) + '; ' : '') + 'no email on the web';
@@ -7874,6 +7918,7 @@ function savePerplexityKey(key) {
   runNightly();
   M.sent = [];
   M.sent = [];
+  if (false) appendObjects_('Investors', Array.from({ length: 250 }, (_, k) => ({ id: 'INV-T' + k, company: 'Test Pending ' + k + ' LLC', status: 'Pending Review', source: 'Investor database (public records)', dateAdded: new Date(Date.now() - k * 60000), markets: 'Norfolk' })));
   window.__SEEDED__ = true;
 })();</script>
 <script>
@@ -8026,7 +8071,10 @@ function render() {
   const v = VIEWS[S.view] || VIEWS.dashboard;
   const banner = S.settings.testMode && ['dashboard', 'deals', 'deal'].includes(S.view)
     ? '<div class="test-banner">⚠ <div><b>Test mode is on.</b> Distributions are delivered only to <b>' + esc(S.settings.values.TEST_EMAIL) + '</b> — no investor will be emailed. Switch to live in <a data-go="settings">Settings</a>.</div></div>' : '';
+  const same = S._drawn === S.view, y = window.scrollY;
   $('#view').innerHTML = banner + v.html();
+  S._drawn = S.view;
+  if (same) window.scrollTo(0, y);   // redraws of the same page keep your place
   if (v.mount) v.mount();
 }
 
@@ -8712,13 +8760,21 @@ VIEWS.intake = {
     if (!st) return '<div class="loading"><span class="spinner"></span> Loading new buyers…</div>';
     const v = S.settings.values;
     const pending = S.investors.filter(i => i.status === 'Pending Review').sort((a, b) => String(b.dateAdded).localeCompare(String(a.dateAdded)));
-    const shown = pending.slice(0, S.intakeShow || 100);
+    const PER = 100, pages = Math.max(1, Math.ceil(pending.length / PER));
+    S.intakePage = Math.min(Math.max(0, S.intakePage || 0), pages - 1);
+    const shown = pending.slice(S.intakePage * PER, S.intakePage * PER + PER);
+    const pager = pages < 2 ? '' : '<div class="row" style="justify-content:center;gap:6px;padding:10px">' +
+      '<button class="btn sm" data-act="intakePage" data-val="' + (S.intakePage - 1) + '"' + (S.intakePage ? '' : ' disabled') + '>‹ Previous</button>' +
+      Array.from({ length: pages }, (_, i) => i).filter(i => i < 2 || i > pages - 3 || Math.abs(i - S.intakePage) < 3)
+        .map((i, k, arr) => (k && i - arr[k - 1] > 1 ? '<span class="muted">…</span>' : '') + '<button class="btn sm ' + (i === S.intakePage ? 'primary' : 'ghost') + '" data-act="intakePage" data-val="' + i + '">' + (i + 1) + '</button>').join('') +
+      '<button class="btn sm" data-act="intakePage" data-val="' + (S.intakePage + 1) + '"' + (S.intakePage < pages - 1 ? '' : ' disabled') + '>Next ›</button>' +
+      '<span class="small muted" style="margin-left:8px">' + (S.intakePage * PER + 1) + '–' + (S.intakePage * PER + shown.length) + ' of ' + pending.length.toLocaleString() + '</span></div>';
     const sel = S.intakeSel;
     const last = st.lastResult || {};
     const hours = Array.from({ length: 24 }, (_, h) => [String(h), (h % 12 || 12) + ':00 ' + (h < 12 ? 'AM' : 'PM')]);
     let h = '<div class="card" style="margin-bottom:18px"><div class="bd row" style="gap:14px">' +
       '<div style="flex:1;min-width:260px"><div style="font-family:var(--serif);font-size:22px">Automatic buyer intake</div><div class="small muted">' +
-      (st.daily ? 'Runs every morning at <b style="color:var(--text)">' + esc(hours[+v.INTAKE_HOUR || 0][1]) + '</b> and every night at <b style="color:var(--text)">' + esc(hours[+v.INTAKE_HOUR_PM || 0][1]) + '</b>. New buyers wait here for your approval and never receive deals until approved.' : 'Turn on the schedule to find new buyers automatically every morning and every night.') +
+      (st.daily ? 'Runs every morning at <b style="color:var(--text)">' + esc(hours[+v.INTAKE_HOUR || 0][1]) + '</b> and every night at <b style="color:var(--text)">' + esc(hours[+v.INTAKE_HOUR_PM || 0][1]) + '</b>. ' + (String(v.INTAKE_AUTO_APPROVE).toUpperCase() === 'TRUE' ? 'Buyers with an email are approved automatically; buyers still missing one wait here.' : 'New buyers wait here for your approval and never receive deals until approved.') + '' : 'Turn on the schedule to find new buyers automatically every morning and every night.') +
       (st.lastRun ? ' Last run ' + ago(st.lastRun) + '.' : '') + '</div></div>' +
       '<span class="small muted">Morning</span><select id="intakeHour" style="width:auto">' + hours.map(o => '<option value="' + o[0] + '"' + (o[0] === String(v.INTAKE_HOUR) ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
       '<span class="small muted">Night</span><select id="intakeHourPm" style="width:auto">' + hours.map(o => '<option value="' + o[0] + '"' + (o[0] === String(v.INTAKE_HOUR_PM) ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
@@ -8727,10 +8783,13 @@ VIEWS.intake = {
       '<button class="btn primary" data-act="pfPull" data-n="' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + '">' + icon('plus') + 'Pull ' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + ' buyers now</button></div></div>';
 
     // review queue
-    h += '<div class="card" style="margin-bottom:18px"><div class="hd"><h3>Waiting for your review</h3><span class="tag" style="color:var(--amber)">' + pending.length + '</span><div style="flex:1"></div>' +
+    const auto = String(v.INTAKE_AUTO_APPROVE).toUpperCase() === 'TRUE';
+    h += '<div class="card" id="reviewCard" style="margin-bottom:18px"><div class="hd"><h3>Waiting for your review</h3><span class="tag" style="color:var(--amber)">' + pending.length.toLocaleString() + '</span>' +
+      '<label class="check" style="margin-left:14px" title="Buyers become Active as soon as they have an email"><input type="checkbox" data-change="autoApprove"' + (auto ? ' checked' : '') + '> Auto-approve buyers with an email</label><div style="flex:1"></div>' +
       (pending.length ? '<select id="approveTier" style="width:auto"><option value="">Approve with tier…</option>' + L().tiers.map(t => '<option>' + esc(t) + '</option>').join('') + '</select>' +
         '<button class="btn sm primary" data-act="intakeApprove" ' + (sel.size ? '' : 'disabled') + '>Approve ' + (sel.size || '') + '</button><button class="btn sm danger" data-act="intakeReject" ' + (sel.size ? '' : 'disabled') + '>Reject ' + (sel.size || '') + '</button>' : '') + '</div>' +
-      (pending.length ? '<div style="overflow:auto"><table class="t"><thead><tr><th style="width:36px"><input type="checkbox" data-change="intakeSelAll"' + (pending.every(p => sel.has(p.id)) ? ' checked' : '') + '></th><th>Buyer</th><th>Contact</th><th>Buy box</th><th>Why they\'re a buyer</th><th></th></tr></thead><tbody>' +
+      (pending.length && auto ? '<div class="small muted" style="padding:0 18px 8px">Buyers below have no email yet. They are approved automatically the moment skip tracing, web search or you add one.</div>' : '') +
+      (pending.length ? pager + '<div style="overflow:auto"><table class="t"><thead><tr><th style="width:36px"><input type="checkbox" data-change="intakeSelAll"' + (pending.every(p => sel.has(p.id)) ? ' checked' : '') + '></th><th>Buyer</th><th>Contact</th><th>Buy box</th><th>Why they\'re a buyer</th><th></th></tr></thead><tbody>' +
         shown.map(i => '<tr><td><input type="checkbox" data-change="intakeSel" value="' + esc(i.id) + '"' + (sel.has(i.id) ? ' checked' : '') + '></td>' +
           '<td class="nowrap"><div style="font-weight:600">' + esc((i.firstName + ' ' + i.lastName).trim() || i.company) + '</div><div class="small muted">' + esc(i.firstName || i.lastName ? i.company : '') + '</div><span class="tag">' + esc(i.source) + '</span> <span class="small muted">' + ago(i.dateAdded) + '</span></td>' +
           '<td class="nowrap">' + (i.email ? esc(i.email) : '<span style="color:var(--amber)">⚠ Needs email</span>' + (i.skipTraceResult ? '<div class="small muted">Skip trace: ' + esc(i.skipTraceResult) + '</div>' : '') + lookupLinks(i) +
@@ -8739,7 +8798,7 @@ VIEWS.intake = {
           '<div class="muted">' + esc(list(i.propertyTypes).join(', ')) + '</div><div>' + list(i.categories).map(c => '<span class="tag">' + esc(c) + '</span>').join('') + '</div></td>' +
           '<td class="small" style="max-width:340px;color:var(--text-2)">' + esc(i.purchases || i.criteria || i.notes || '').slice(0, 260) + '</td>' +
           '<td class="nowrap"><button class="btn sm primary" data-act="intakeOne" data-id="' + esc(i.id) + '" data-val="Active">Approve</button> <button class="btn sm ghost" data-act="editInvestor" data-id="' + esc(i.id) + '" title="Edit">' + icon('edit') + '</button> <button class="btn sm ghost" data-act="intakeOne" data-id="' + esc(i.id) + '" data-val="Inactive" title="Reject">✕</button></td></tr>').join('') +
-        '</tbody></table></div>' + (pending.length > shown.length ? '<div class="row" style="justify-content:center;padding:12px"><span class="small muted">Showing ' + shown.length + ' of ' + pending.length.toLocaleString() + '</span><button class="btn sm" data-act="intakeMore">Show 100 more</button></div>' : '')
+        '</tbody></table></div>' + pager
         : '<div class="empty"><h4>You\'re all caught up</h4>New buyers found by the sources below will appear here for approval.</div>') + '</div>';
 
     // sources
@@ -9466,7 +9525,8 @@ const ACT = {
       const why = st.run.added ? '' : ' Each purchase is only counted once, so a buyer shows up when they reach ' + (lg.minBuys || 3) + ' purchases in ' + (lg.days || 90) + ' days.' +
         (act.logged ? ' ' + act.logged + ' new purchases logged this time.' : '') + (lg.almost ? ' ' + lg.almost + ' investors are one purchase away.' : '') +
         (st.pending ? ' ' + st.pending + ' buyers are already waiting for your review below.' : '');
-      toast('<b>' + st.run.added + '</b> new buyer' + (st.run.added === 1 ? '' : 's') + ' added for review.' + why + (errs.length ? ' ' + errs.length + ' source(s) had errors — see below.' : ''), errs.length || !st.run.added ? 'warn' : '');
+      const ap = (st.run.results.autoApprove || {}).added || 0;
+      toast('<b>' + st.run.added + '</b> new buyer' + (st.run.added === 1 ? '' : 's') + ' added.' + (ap ? ' <b>' + ap + '</b> with an email approved automatically.' : '') + why + (errs.length ? ' ' + errs.length + ' source(s) had errors — see below.' : ''), errs.length || !st.run.added ? 'warn' : '');
       render();
     } catch (e) { fail(e); el.disabled = false; el.innerHTML = old; }
   },
@@ -9519,7 +9579,7 @@ const ACT = {
     try {
       const u = await api('setInvestorContact', el.dataset.id, email, phone);
       S.investors = S.investors.map(x => x.id === u.id ? Object.assign(x, u) : x);
-      S.contactFor = null; toast('Saved.'); render();
+      S.contactFor = null; toast(u.status === 'Active' ? 'Saved and approved.' : 'Saved.'); render();
     } catch (e) { fail(e); el.disabled = false; }
   },
   skipTraceAll: async el => skipTraceCall(el, []),
@@ -9563,7 +9623,7 @@ const ACT = {
         '<div class="muted" style="margin-top:6px">Columns read: ' + cols + '</div><div class="muted">Remember to click Save and turn the source On.</div>';
     } catch (e) { out.innerHTML = '<span style="color:#FF9A95">' + esc(e.message) + '</span>'; }
   },
-  intakeMore: () => { S.intakeShow = (S.intakeShow || 100) + 100; render(); },
+  intakePage: el => { S.intakePage = +el.dataset.val; render(); const c = $('#reviewCard'); if (c) c.scrollIntoView({ block: 'start' }); },
   intakeApprove: () => intakeStatus(Array.from(S.intakeSel), 'Active'),
   intakeReject: () => { if (confirmSafe('Reject ' + S.intakeSel.size + ' buyers? They are set to Inactive and never receive deals.')) intakeStatus(Array.from(S.intakeSel), 'Inactive'); },
   intakeOne: el => intakeStatus([el.dataset.id], el.dataset.val),
@@ -9722,9 +9782,12 @@ const CHANGE = {
   rating: async el => { try { await api('setBuyerRating', el.dataset.id, el.value); S.ver = null; render(); } catch (e) { fail(e); } },
   distNum: el => { DIST.audience[el.name] = +el.value || 0; refreshAudience(); },
   intakeSel: el => { el.checked ? S.intakeSel.add(el.value) : S.intakeSel.delete(el.value); render(); },
-  intakeSelAll: el => { S.investors.filter(i => i.status === 'Pending Review').forEach(i => el.checked ? S.intakeSel.add(i.id) : S.intakeSel.delete(i.id)); render(); },
+  intakeSelAll: el => { $$('[data-change="intakeSel"]').forEach(c => el.checked ? S.intakeSel.add(c.value) : S.intakeSel.delete(c.value)); render(); },
   skipToggle: async el => {
     try { S.settings = await api('saveSettings', { SKIPTRACE_ON: el.checked ? 'TRUE' : 'FALSE' }); S.intake.skipTrace.on = el.checked; render(); } catch (e) { fail(e); }
+  },
+  autoApprove: async el => {
+    try { S.settings = await api('saveSettings', { INTAKE_AUTO_APPROVE: el.checked ? 'TRUE' : 'FALSE' }); toast(el.checked ? 'New buyers are approved automatically once they have an email.' : 'Auto-approve is off: new buyers wait for you.'); render(); } catch (e) { fail(e); }
   },
   intakeToggle: async el => {
     const vals = {}; vals[el.dataset.key] = el.checked ? 'TRUE' : 'FALSE';

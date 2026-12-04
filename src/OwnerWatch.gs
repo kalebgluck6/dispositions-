@@ -316,6 +316,7 @@ function runOwnerWatch() {
     if (ctx.adds.length) {
       try { skipTraceRun_(); } catch (e) { /* retried on the next intake run */ }
       try { webTraceRun_(); } catch (e) { /* retried on the next intake run */ }
+      try { autoApproveSweep_(); } catch (e) { /* next run */ }
     }
     return { note: note, added: ctx.adds.length };
   });

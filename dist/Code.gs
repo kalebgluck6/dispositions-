@@ -393,6 +393,8 @@ var DEFAULT_SETTINGS = [
   ['SKIPTRACE_ON', 'TRUE', 'Automatically skip trace new buyers who have no email (needs a BatchData API key).'],
   ['SKIPTRACE_MAX_PER_RUN', '250', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
+  ['INTAKE_AUTO_APPROVE', 'TRUE', 'Approve new buyers automatically as soon as they have an email (from skip tracing, web search, signup or typed in).'],
+  ['INTAKE_AUTO_TIER', '', 'Tier given to automatically approved buyers that have none (blank = leave empty).'],
   ['INTAKE_PORTFOLIO_ON', 'TRUE', 'Investor database: add portfolio landlords and short-term rental operators from public records every run.'],
   ['INTAKE_PORTFOLIO_PER_RUN', '500', 'How many investors from the database are added each run.'],
   ['INTAKE_PORTFOLIO_MIN', '2', 'Companies must own at least this many residential properties (individuals twice as many, at least 4). Companies that bought in the last 2 years are always included.'],
@@ -1050,6 +1052,40 @@ function reviewBuyers(ids, status, tier) {
     }
     return { updated: changed.length, skippedNoEmail: noEmail, changed: changed };
   } finally { if (locked) lock.releaseLock(); }
+}
+
+/**
+ * Auto-approve: every buyer waiting for review who has a valid email (found by skip tracing, web
+ * search, a source that came with one, or typed in) becomes Active. On by default; switch off with
+ * INTAKE_AUTO_APPROVE. Opted-out buyers are never approved. Whole columns are read and written once.
+ */
+function autoApproveSweep_() {
+  var s = getSettings_();
+  if (!bool_(s.INTAKE_AUTO_APPROVE)) return 0;
+  var tier = str_(s.INTAKE_AUTO_TIER);
+  var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
+  if (last < 2) return 0;
+  var c = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };
+  if (c('status') < 1 || c('email') < 1) return 0;
+  var n = last - 1;
+  var st = sh.getRange(2, c('status'), n, 1).getValues(), em = sh.getRange(2, c('email'), n, 1).getValues();
+  var oo = c('optOut') > 0 ? sh.getRange(2, c('optOut'), n, 1).getValues() : null;
+  var tr = c('tier') > 0 && tier ? sh.getRange(2, c('tier'), n, 1).getValues() : null;
+  var up = c('updated') > 0 ? sh.getRange(2, c('updated'), n, 1).getValues() : null;
+  var count = 0, now = new Date();
+  for (var i = 0; i < n; i++) {
+    if (String(st[i][0]) !== PENDING_REVIEW || !isEmail_(em[i][0]) || (oo && bool_(oo[i][0]))) continue;
+    st[i][0] = 'Active';
+    if (tr && !str_(tr[i][0])) tr[i][0] = tier;
+    if (up) up[i][0] = now;
+    count++;
+  }
+  if (count) {
+    sh.getRange(2, c('status'), n, 1).setValues(st);
+    if (tr) sh.getRange(2, c('tier'), n, 1).setValues(tr);
+    if (up) sh.getRange(2, c('updated'), n, 1).setValues(up);
+  }
+  return count;
 }
 
 
@@ -4387,6 +4423,7 @@ function runIntakeSources_(sources, sendSummary) {
   flushIntake_(ctx);
   try { results.skiptrace = skipTraceRun_(); } catch (e) { results.skiptrace = { status: 'error', note: String(e.message || e) }; }
   try { results.websearch = webTraceRun_(); } catch (e) { results.websearch = { status: 'error', note: String(e.message || e) }; }
+  try { var ap = autoApproveSweep_(); results.autoApprove = { status: 'ok', added: ap, note: ap + ' buyers with an email approved automatically' }; } catch (e) { results.autoApprove = { status: 'error', note: String(e.message || e) }; }
   var added = ctx.adds.length + (ctx.reopened || 0);
   var stamp = new Date().toISOString();
   setSetting_('LAST_INTAKE_RUN', stamp);
@@ -5418,6 +5455,7 @@ function runOwnerWatch() {
     if (ctx.adds.length) {
       try { skipTraceRun_(); } catch (e) { /* retried on the next intake run */ }
       try { webTraceRun_(); } catch (e) { /* retried on the next intake run */ }
+      try { autoApproveSweep_(); } catch (e) { /* next run */ }
     }
     return { note: note, added: ctx.adds.length };
   });
@@ -6698,6 +6736,8 @@ function skipTraceNow(ids) {
     r.webEmails = w.emails || 0;
     r.emails = (r.emails || 0) + r.webEmails;
     r.note = [r.note, w.note].filter(String).join(' · ');
+    r.autoApproved = autoApproveSweep_();
+    if (r.autoApproved) r.note += ' · ' + r.autoApproved + ' approved automatically';
     return { result: r, status: getIntakeStatus() };
   });
 }
@@ -6721,6 +6761,10 @@ function setInvestorContact(id, email, phone) {
     if (email) f.email = email;
     if (phone) f.phone = formatPhone_(phone) || phone;
     if (email) f.notes = str_(inv.notes).replace(/\s*Needs an email address before approval \(skip trace this owner\)\.?/, '').trim();
+    if (email && str_(inv.status) === PENDING_REVIEW && bool_(getSettings_().INTAKE_AUTO_APPROVE) && !bool_(inv.optOut)) {
+      f.status = 'Active';
+      if (!str_(inv.tier) && str_(getSettings_().INTAKE_AUTO_TIER)) f.tier = str_(getSettings_().INTAKE_AUTO_TIER);
+    }
     updateObject_(SHEET.INVESTORS, inv._row, f);
     Object.keys(f).forEach(function (k) { inv[k] = f[k]; });
     delete inv._row;
@@ -7023,7 +7067,7 @@ function webTraceRun_(ids) {
         f.skipTraceResult = 'Email found on the web';
         var notes = str_(inv.notes).replace(/\s*Needs an email address before approval \(skip trace this owner\)\.?/, '');
         f.notes = (notes + ' Web search ' + today + ': ' + found[0].email + ' listed on ' + found[0].urls.slice(0, 2).join(', ') +
-          (found.length > 1 ? '; other emails seen: ' + found.slice(1, 3).map(function (x) { return x.email; }).join(', ') : '') + '. Check the page before approving.').trim().slice(0, 1500);
+          (found.length > 1 ? '; other emails seen: ' + found.slice(1, 3).map(function (x) { return x.email; }).join(', ') : '') + '.').trim().slice(0, 1500);
       }
     } else if (!str_(inv.skipTraceResult) || /^No /.test(str_(inv.skipTraceResult))) {
       f.skipTraceResult = (str_(inv.skipTraceResult) ? str_(inv.skipTraceResult) + '; ' : '') + 'no email on the web';

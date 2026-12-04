@@ -189,3 +189,37 @@ function reviewBuyers(ids, status, tier) {
     return { updated: changed.length, skippedNoEmail: noEmail, changed: changed };
   } finally { if (locked) lock.releaseLock(); }
 }
+
+/**
+ * Auto-approve: every buyer waiting for review who has a valid email (found by skip tracing, web
+ * search, a source that came with one, or typed in) becomes Active. On by default; switch off with
+ * INTAKE_AUTO_APPROVE. Opted-out buyers are never approved. Whole columns are read and written once.
+ */
+function autoApproveSweep_() {
+  var s = getSettings_();
+  if (!bool_(s.INTAKE_AUTO_APPROVE)) return 0;
+  var tier = str_(s.INTAKE_AUTO_TIER);
+  var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
+  if (last < 2) return 0;
+  var c = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };
+  if (c('status') < 1 || c('email') < 1) return 0;
+  var n = last - 1;
+  var st = sh.getRange(2, c('status'), n, 1).getValues(), em = sh.getRange(2, c('email'), n, 1).getValues();
+  var oo = c('optOut') > 0 ? sh.getRange(2, c('optOut'), n, 1).getValues() : null;
+  var tr = c('tier') > 0 && tier ? sh.getRange(2, c('tier'), n, 1).getValues() : null;
+  var up = c('updated') > 0 ? sh.getRange(2, c('updated'), n, 1).getValues() : null;
+  var count = 0, now = new Date();
+  for (var i = 0; i < n; i++) {
+    if (String(st[i][0]) !== PENDING_REVIEW || !isEmail_(em[i][0]) || (oo && bool_(oo[i][0]))) continue;
+    st[i][0] = 'Active';
+    if (tr && !str_(tr[i][0])) tr[i][0] = tier;
+    if (up) up[i][0] = now;
+    count++;
+  }
+  if (count) {
+    sh.getRange(2, c('status'), n, 1).setValues(st);
+    if (tr) sh.getRange(2, c('tier'), n, 1).setValues(tr);
+    if (up) sh.getRange(2, c('updated'), n, 1).setValues(up);
+  }
+  return count;
+}

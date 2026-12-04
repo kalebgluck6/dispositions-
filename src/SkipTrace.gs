@@ -408,6 +408,8 @@ function skipTraceNow(ids) {
     r.webEmails = w.emails || 0;
     r.emails = (r.emails || 0) + r.webEmails;
     r.note = [r.note, w.note].filter(String).join(' · ');
+    r.autoApproved = autoApproveSweep_();
+    if (r.autoApproved) r.note += ' · ' + r.autoApproved + ' approved automatically';
     return { result: r, status: getIntakeStatus() };
   });
 }
@@ -431,6 +433,10 @@ function setInvestorContact(id, email, phone) {
     if (email) f.email = email;
     if (phone) f.phone = formatPhone_(phone) || phone;
     if (email) f.notes = str_(inv.notes).replace(/\s*Needs an email address before approval \(skip trace this owner\)\.?/, '').trim();
+    if (email && str_(inv.status) === PENDING_REVIEW && bool_(getSettings_().INTAKE_AUTO_APPROVE) && !bool_(inv.optOut)) {
+      f.status = 'Active';
+      if (!str_(inv.tier) && str_(getSettings_().INTAKE_AUTO_TIER)) f.tier = str_(getSettings_().INTAKE_AUTO_TIER);
+    }
     updateObject_(SHEET.INVESTORS, inv._row, f);
     Object.keys(f).forEach(function (k) { inv[k] = f[k]; });
     delete inv._row;

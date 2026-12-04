@@ -146,7 +146,7 @@ function webTraceRun_(ids) {
         f.skipTraceResult = 'Email found on the web';
         var notes = str_(inv.notes).replace(/\s*Needs an email address before approval \(skip trace this owner\)\.?/, '');
         f.notes = (notes + ' Web search ' + today + ': ' + found[0].email + ' listed on ' + found[0].urls.slice(0, 2).join(', ') +
-          (found.length > 1 ? '; other emails seen: ' + found.slice(1, 3).map(function (x) { return x.email; }).join(', ') : '') + '. Check the page before approving.').trim().slice(0, 1500);
+          (found.length > 1 ? '; other emails seen: ' + found.slice(1, 3).map(function (x) { return x.email; }).join(', ') : '') + '.').trim().slice(0, 1500);
       }
     } else if (!str_(inv.skipTraceResult) || /^No /.test(str_(inv.skipTraceResult))) {
       f.skipTraceResult = (str_(inv.skipTraceResult) ? str_(inv.skipTraceResult) + '; ' : '') + 'no email on the web';

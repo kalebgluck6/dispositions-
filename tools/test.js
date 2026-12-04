@@ -359,6 +359,23 @@ step('signup form: created with buy-box questions + instant trigger', () => {
   assert.strictEqual(g.createBuyerSignupForm().form.id, st.form.id, 'idempotent');
 });
 
+step('auto-approve is on by default: buyers with an email become Active, the rest wait', () => {
+  assert.strictEqual(g.getSettings().values.INTAKE_AUTO_APPROVE, 'TRUE');
+  const a = g.saveInvestor({ company: 'Has Email LLC', email: 'deals@hasemail.com', status: 'Pending Review' });
+  const b = g.saveInvestor({ company: 'No Email Yet LLC', status: 'Pending Review' });
+  const c = g.saveInvestor({ company: 'Opted Out LLC', email: 'no@optedout.com', status: 'Pending Review', optOut: true });
+  g.saveSettings({ INTAKE_AUTO_TIER: 'Tier 3' });
+  assert.strictEqual(g.autoApproveSweep_(), 1);
+  const by = id => g.listInvestors().find(i => i.id === id);
+  assert.strictEqual(by(a.id).status, 'Active'); assert.strictEqual(by(a.id).tier, 'Tier 3');
+  assert.strictEqual(by(b.id).status, 'Pending Review');
+  assert.strictEqual(by(c.id).status, 'Pending Review', 'opted-out buyers never approved');
+  const u = g.setInvestorContact(b.id, 'owner@noemailyet.com', '');
+  assert.strictEqual(u.status, 'Active', '+ Add email approves right away');
+  g.saveSettings({ INTAKE_AUTO_APPROVE: 'FALSE', INTAKE_AUTO_TIER: '' });   // the tests below cover the manual review queue
+  g.deleteInvestors([a.id, b.id, c.id], 'DELETE');
+});
+
 step('form submissions land in the review queue, never active', () => {
   const st = g.getIntakeStatus();
   const form = M.forms[st.form.id];
