@@ -61,10 +61,15 @@ function parseAddress_(s) {
 }
 
 /** Buyers that still need contact info, new buyers first. */
+/** Columns skip tracing reads (reading only these keeps big sheets fast). */
+var SKIP_KEYS = ['id', 'status', 'email', 'phone', 'optOut', 'tier', 'company', 'firstName', 'lastName', 'mailingAddress', 'lastPurchaseAddress',
+  'purchases', 'markets', 'recordRef', 'notes', 'skipTraced', 'skipTraceResult', 'webSearched'];
+function skipRows_() { return readCols_(SHEET.INVESTORS, SKIP_KEYS).rows; }
+
 function skipTraceCandidates_(ids) {
   var s = getSettings_();
   var activeToo = bool_(s.SKIPTRACE_ACTIVE_TOO);
-  var t = readTable_(SHEET.INVESTORS);
+  var t = { rows: skipRows_() };
   var want = ids ? ids.reduce(function (m, id) { m[id] = true; return m; }, {}) : null;
   var fixed = !!PropertiesService.getScriptProperties().getProperty('ST_OWNER_FIX');
   return t.rows.filter(function (r) {
@@ -204,7 +209,7 @@ function skipTraceRun_(ids) {
   var max = Math.max(1, parseInt(s.SKIPTRACE_MAX_PER_RUN, 10) || 100);
   var cands = skipTraceCandidates_(ids).slice(0, Math.min(max, room));
   if (!cands.length) { out.note = 'No buyers missing an email.'; return out; }
-  var t = readTable_(SHEET.INVESTORS);
+  var t = { rows: skipRows_() };
   var rowOf = {};
   t.rows.forEach(function (r) { rowOf[r.id] = r._row; });
   var byId = {}, results = {};
@@ -299,7 +304,7 @@ function skipTraceRun_(ids) {
 
   var today = fmtDate_(new Date(), 'MMM d, yyyy');
   var via = provider === 'dealmachine' ? ' (DealMachine)' : ' (BatchData)';
-  var notReached = 0;
+  var notReached = 0, batch = [];
   cands.forEach(function (inv) {
     var r = results[inv.id], f = { skipTraced: new Date(), updated: new Date() };
     var lookable = skipTraceRequest_(inv, false) || (provider === 'dealmachine' && apnOf_(inv));
@@ -327,9 +332,10 @@ function skipTraceRun_(ids) {
       if (f.email) notes = notes.replace(/\s*Skip traced[^.]*\./g, '');
       f.notes = (notes + ' Skip traced' + via + ' ' + today + ': ' + extra.join('; ') + '.').trim().slice(0, 1500);
     }
-    if (rowOf[inv.id]) updateObject_(SHEET.INVESTORS, rowOf[inv.id], f);
+    if (rowOf[inv.id]) batch.push({ row: rowOf[inv.id], fields: f });
     out.traced++;
   });
+  writeFields_(SHEET.INVESTORS, batch);   // one write per column for the whole batch
   out.note = out.traced + ' skip traced' + via + ': ' + out.emails + ' emails, ' + out.phones + ' phones found' + (out.noMatch ? ', ' + out.noMatch + ' no match' : '') +
     (sent < cands.length ? ', ' + (cands.length - sent) + ' without an address' : '') + (notReached ? ', ' + notReached + ' continue next run' : '');
   setSetting_('LAST_SKIPTRACE', JSON.stringify({ at: new Date().toISOString(), note: out.note }));
@@ -339,7 +345,7 @@ function skipTraceRun_(ids) {
 /** Buyers missing an email that a connected service hasn't tried yet. */
 function skipTraceWaiting_() {
   var s = getSettings_(), activeToo = bool_(s.SKIPTRACE_ACTIVE_TOO), prov = !!skipProvider_(), px = !!pxKey_();
-  return readTable_(SHEET.INVESTORS).rows.filter(function (r) {
+  return skipRows_().filter(function (r) {
     if (str_(r.email) || bool_(r.optOut)) return false;
     var st = str_(r.status);
     if (!(st === PENDING_REVIEW || (activeToo && st === 'Active'))) return false;
@@ -350,7 +356,7 @@ function skipTraceWaiting_() {
 /** Why buyers waiting for review still have no email (shown on the Skip Trace card). */
 function skipTraceBreakdown_() {
   var out = { total: 0, notYet: 0, noAddress: 0, noMatch: 0, previousOwner: 0, phoneOnly: 0, web: 0 };
-  readTable_(SHEET.INVESTORS).rows.forEach(function (r) {
+  skipRows_().forEach(function (r) {
     if (str_(r.status) !== PENDING_REVIEW || str_(r.email)) return;
     out.total++;
     var t = str_(r.skipTraceResult);
@@ -440,7 +446,7 @@ function setInvestorContact(id, email, phone) {
   if (email && !isEmail_(email)) throw new Error('That email address doesn\'t look right.');
   if (!email && !phone) throw new Error('Enter an email or a phone number.');
   return withLock_(function () {
-    var t = readTable_(SHEET.INVESTORS);
+    var t = { rows: skipRows_() };
     var inv = t.rows.filter(function (r) { return r.id === id; })[0];
     if (!inv) throw new Error('Buyer not found.');
     if (email) {
@@ -472,7 +478,7 @@ function skipTraceDiagnose(howMany) {
   requireRole_('Rep');
   var n = Math.max(1, Math.min(10, parseInt(howMany, 10) || 5));
   var out = { provider: skipProvider_(), perplexity: !!pxKey_(), rows: [], errors: [] };
-  var cands = readTable_(SHEET.INVESTORS).rows.filter(function (r) {
+  var cands = skipRows_().filter(function (r) {
     return !str_(r.email) && !bool_(r.optOut) && str_(r.status) === PENDING_REVIEW && (skipTraceRequest_(r, false) || apnOf_(r));
   }).slice(0, n);
   out.candidates = cands.length;

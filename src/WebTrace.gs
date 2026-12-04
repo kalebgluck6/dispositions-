@@ -120,7 +120,7 @@ function webTraceRun_(ids) {
   var max = Math.max(1, parseInt(s.SKIPTRACE_MAX_PER_RUN, 10) || 100);
   var activeToo = bool_(s.SKIPTRACE_ACTIVE_TOO);
   var want = ids ? ids.reduce(function (m, id) { m[id] = true; return m; }, {}) : null;
-  var t = readTable_(SHEET.INVESTORS);
+  var t = { rows: skipRows_() };
   var cands = t.rows.filter(function (r) {
     if (str_(r.email) || bool_(r.optOut)) return false;
     if (want) return !!want[r.id];

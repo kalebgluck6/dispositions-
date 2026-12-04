@@ -377,6 +377,12 @@ About 7,300 investors as of December 2026.
 
 **New Buyers pages:** 100 per page, with Previous / Next and page numbers above and below the list. Approving, rejecting or editing keeps you on the same page and at the same scroll position.
 
+**Big pulls and skip-trace batches** (up to 2,000) stay within Google's 6-minute limit:
+* Only the columns each step needs are read, and results are saved a whole column at a time.
+* Database batches add one summary line to the Buyer Intake Log instead of one row per buyer.
+* A pull sends back only the new buyers.
+* If a batch would run past the time limit, it stops safely and says how many are left. Click again or let the next run continue.
+
 **Approving and rejecting** in New Buyers is instant. The row updates right away, the save runs in the background, and repeated clicks are ignored. 
 
 ### Free public records: Hampton Roads, Richmond & NE North Carolina

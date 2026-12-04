@@ -269,3 +269,42 @@ function withLock_(fn) {
   _lockDepth = 1;
   try { return fn(); } finally { _lockDepth = 0; _lock.releaseLock(); }
 }
+
+/**
+ * Reads only the given columns of a sheet (much faster than readTable_ on big sheets).
+ * Returns { sheet, headers, rows } with each row holding just those keys plus _row.
+ */
+function readCols_(name, keys) {
+  var t = headersOf_(name), map = SCHEMAS[name], last = t.sheet.getLastRow(), rows = [];
+  if (last < 2) return { sheet: t.sheet, headers: t.headers, rows: rows };
+  var n = last - 1, cols = {};
+  keys.forEach(function (k) {
+    var c = t.headers.indexOf(map[k]);
+    cols[k] = c > -1 ? t.sheet.getRange(2, c + 1, n, 1).getValues() : null;
+  });
+  for (var i = 0; i < n; i++) {
+    var o = { _row: i + 2 }, any = false;
+    keys.forEach(function (k) { var v = cols[k] ? cols[k][i][0] : ''; o[k] = v; if (v !== '' && v !== null) any = true; });
+    if (any) rows.push(o);
+  }
+  return { sheet: t.sheet, headers: t.headers, rows: rows };
+}
+
+/**
+ * Writes many rows' fields at once: one read + one write per column touched, instead of two
+ * calls per row. updates: [{ row: <sheet row>, fields: { key: value } }].
+ */
+function writeFields_(name, updates) {
+  if (!updates || !updates.length) return;
+  var t = headersOf_(name), map = SCHEMAS[name], sh = t.sheet, last = sh.getLastRow();
+  if (last < 2) return;
+  var n = last - 1, byKey = {};
+  updates.forEach(function (u) { Object.keys(u.fields).forEach(function (k) { (byKey[k] = byKey[k] || []).push(u); }); });
+  Object.keys(byKey).forEach(function (k) {
+    var c = t.headers.indexOf(map[k]);
+    if (c < 0) return;
+    var range = sh.getRange(2, c + 1, n, 1), vals = range.getValues();
+    byKey[k].forEach(function (u) { if (u.row >= 2 && u.row <= last) vals[u.row - 2][0] = cellValue_(u.fields[k]); });
+    range.setValues(vals);
+  });
+}

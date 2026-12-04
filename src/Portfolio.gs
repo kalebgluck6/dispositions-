@@ -269,7 +269,7 @@ function pfLead_(p) {
 /** Intake source: adds the next batch of investors from the pool. */
 function portfolioLeads_(ctx, howMany) {
   var s = getSettings_();
-  var perRun = Math.max(1, Math.min(1000, howMany || parseInt(s.INTAKE_PORTFOLIO_PER_RUN, 10) || 500));
+  var perRun = Math.max(1, Math.min(2000, howMany || parseInt(s.INTAKE_PORTFOLIO_PER_RUN, 10) || 500));
   // leave time for skip tracing after this source; a build that doesn't fit continues next run
   var ready = pfEnsurePool_(Date.now() + Math.max(0, Math.min(150000, runTimeLeft_() - 150000)));
   var st = pfState_();
@@ -277,17 +277,25 @@ function portfolioLeads_(ctx, howMany) {
   var pool = readJsonFile_(st.poolId) || [];
   if (st.backfilled !== st.builtAt) { pfBackfill_(pool); st.backfilled = st.builtAt; pfSave_(st); }
   var added = 0, skipped = 0;
+  var logsBefore = ctx.logs.length, stoppedForTime = false;
   for (var i = 0; i < pool.length && added < perRun; i++) {
+    if (runTimeLeft_() < 90000) { stoppedForTime = true; break; }   // leave time to save; the rest come next pull
     var p = pool[i], ref = 'PF:' + p.key;
-    if (ctx.refs[ref]) continue;
+    if (ctx.refs[ref] || ctx.pfKeys[p.key]) continue;
     var lead = pfLead_(p);
     var k = ownerKey_(lead);
     if ((k && ctx.byKey[k]) || ctx.byKey['co|' + p.key]) { ctx.refs[ref] = true; skipped++; continue; }   // already in your list
     if (addLead_(ctx, INTAKE_SOURCES.portfolio.label, lead, ref, lead.criteria) === 'added') added++;
   }
-  var left = pool.filter(function (p) { return !ctx.refs['PF:' + p.key]; }).length;
+  // one summary line in the Buyer Intake Log instead of one row per buyer (keeps the log small and runs fast)
+  if (added) {
+    ctx.logs.splice(logsBefore, ctx.logs.length - logsBefore);
+    ctx.logs.push({ id: shortId_('B-'), received: new Date(), source: INTAKE_SOURCES.portfolio.label, name: added + ' investors', email: '', phone: '',
+      result: 'Added ' + added + ' buyers from the investor database', investorId: '', details: 'Batch of ' + added + (stoppedForTime ? ' (stopped early to stay within the time limit)' : ''), ref: '' });
+  }
+  var left = pool.filter(function (p) { return !ctx.refs['PF:' + p.key] && !ctx.pfKeys[p.key]; }).length;
   st.remaining = left; pfSave_(st);
-  return pool.length + ' investors in the database · ' + left + ' not added yet' + (skipped ? ' · ' + skipped + ' already in your list' : '') +
+  return (stoppedForTime ? 'Stopped at ' + added + ' to stay within the time limit (click again for more) · ' : '') + pool.length + ' investors in the database · ' + left + ' not added yet' + (skipped ? ' · ' + skipped + ' already in your list' : '') +
     (st.errors && st.errors.length ? ' · some areas unavailable: ' + st.errors.join('; ') : '');
 }
 
@@ -315,12 +323,13 @@ function pullInvestorsNow(howMany) {
   _lockDepth = 1; _lock = lock;
   try {
     if (!_runStart) _runStart = Date.now();
-    var n = Math.max(1, Math.min(1000, parseInt(howMany, 10) || 500));
+    var n = Math.max(1, Math.min(2000, parseInt(howMany, 10) || 500));
     var ctx = intakeCtx_();
     ctx.cur = { added: 0, updated: 0, duplicate: 0, skipped: 0 };
     var note = portfolioLeads_(ctx, n);
     flushIntake_(ctx);
-    return { added: ctx.adds.length, note: note, status: getIntakeStatus(), investors: listInvestors() };
+    // only the new buyers go back to the page (sending the whole list made big pulls slow)
+    return { added: ctx.adds.length, note: note, status: getIntakeStatus(), newInvestors: ctx.adds.map(cleanInvestorRow_) };
   } finally { _lockDepth = 0; _lock = null; lock.releaseLock(); }
 }
 

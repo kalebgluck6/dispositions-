@@ -158,15 +158,21 @@ function marketsIn_(text) {
 
 // ---------- intake context ----------
 
+var INTAKE_CTX_KEYS = ['id', 'email', 'phone', 'company', 'firstName', 'lastName', 'mailingAddress', 'status', 'notes', 'source',
+  'purchases', 'purchaseCount', 'lastPurchase', 'lastPurchaseAddress', 'recordRef'];
+
 function intakeCtx_() {
-  var table = readTable_(SHEET.INVESTORS);
-  var ctx = { byEmail: {}, byKey: {}, refs: {}, logs: [], adds: [], updates: {}, cur: null };
+  // Only the columns intake needs (reading whole big sheets is what made runs slow).
+  var table = readCols_(SHEET.INVESTORS, INTAKE_CTX_KEYS);
+  var ctx = { byEmail: {}, byKey: {}, refs: {}, pfKeys: {}, logs: [], adds: [], updates: {}, cur: null };
   table.rows.forEach(function (r) {
     if (str_(r.email)) ctx.byEmail[lc_(r.email)] = r;
     var k = ownerKey_(r);
     if (k) ctx.byKey[k] = r;
+    var m = str_(r.recordRef).match(/pf:([^\s|]+)/);
+    if (m) ctx.pfKeys[m[1]] = true;   // investor database buyers already in the sheet
   });
-  readTable_(SHEET.INTAKE).rows.forEach(function (l) {
+  readCols_(SHEET.INTAKE, ['ref']).rows.forEach(function (l) {
     if (!l.ref) return;
     ctx.refs[l.ref] = true;
     String(l.ref).split(';').forEach(function (r) { if (r) ctx.refs[r] = true; }); // one buyer can cover several sales
@@ -620,6 +626,19 @@ function sendIntakeSummary_(adds) {
 
 // ---------- client API ----------
 
+/** The newest rows of the Buyer Intake Log, without reading the whole sheet. */
+function intakeLogTail_(n) {
+  var t = headersOf_(SHEET.INTAKE), sh = t.sheet, last = sh.getLastRow(), map = SCHEMAS[SHEET.INTAKE];
+  if (last < 2) return [];
+  var from = Math.max(2, last - n + 1), data = sh.getRange(from, 1, last - from + 1, t.headers.length).getValues(), out = [];
+  for (var i = data.length - 1; i >= 0; i--) {
+    var o = {};
+    Object.keys(map).forEach(function (k) { var c = t.headers.indexOf(map[k]); o[k] = c > -1 ? data[i][c] : ''; });
+    if (o.id || o.name) out.push(o);
+  }
+  return out;
+}
+
 function getIntakeStatus() {
   requireRole_('Viewer');
   var s = getSettings_();
@@ -631,8 +650,8 @@ function getIntakeStatus() {
   }
   var last = null;
   try { last = s.LAST_INTAKE_RESULT ? JSON.parse(s.LAST_INTAKE_RESULT) : null; } catch (e) { last = null; }
-  var log = readTable_(SHEET.INTAKE).rows.slice(-80).reverse();
-  var pending = readTable_(SHEET.INVESTORS).rows.filter(function (r) { return str_(r.status) === PENDING_REVIEW; }).length;
+  var log = intakeLogTail_(80);
+  var pending = readCols_(SHEET.INVESTORS, ['status']).rows.filter(function (r) { return str_(r.status) === PENDING_REVIEW; }).length;
   return toClient_({
     form: formInfo,
     daily: hasTrigger_('runBuyerIntake'),

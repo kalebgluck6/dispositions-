@@ -137,7 +137,7 @@ step('"Pull buyers now" adds a batch on demand, without waiting for a scheduled 
   const r = g.pullInvestorsNow(25);
   assert.strictEqual(r.added, 25, JSON.stringify(r.note));
   assert.strictEqual(pending().length, before + 25);
-  assert(Array.isArray(r.investors) && r.status.portfolio.size >= 30);
+  assert(!r.investors, 'whole list no longer sent back'); assert.strictEqual(r.newInvestors.length, 25); assert(r.status.portfolio.size >= 30);
   assert.strictEqual(g.pullInvestorsNow(1000).added, 5, 'the rest');
   assert.strictEqual(g.pullInvestorsNow(10).added, 0, 'nothing twice');
   assert(!M.isLocked());

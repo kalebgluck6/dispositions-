@@ -2041,6 +2041,45 @@ function withLock_(fn) {
   try { return fn(); } finally { _lockDepth = 0; _lock.releaseLock(); }
 }
 
+/**
+ * Reads only the given columns of a sheet (much faster than readTable_ on big sheets).
+ * Returns { sheet, headers, rows } with each row holding just those keys plus _row.
+ */
+function readCols_(name, keys) {
+  var t = headersOf_(name), map = SCHEMAS[name], last = t.sheet.getLastRow(), rows = [];
+  if (last < 2) return { sheet: t.sheet, headers: t.headers, rows: rows };
+  var n = last - 1, cols = {};
+  keys.forEach(function (k) {
+    var c = t.headers.indexOf(map[k]);
+    cols[k] = c > -1 ? t.sheet.getRange(2, c + 1, n, 1).getValues() : null;
+  });
+  for (var i = 0; i < n; i++) {
+    var o = { _row: i + 2 }, any = false;
+    keys.forEach(function (k) { var v = cols[k] ? cols[k][i][0] : ''; o[k] = v; if (v !== '' && v !== null) any = true; });
+    if (any) rows.push(o);
+  }
+  return { sheet: t.sheet, headers: t.headers, rows: rows };
+}
+
+/**
+ * Writes many rows' fields at once: one read + one write per column touched, instead of two
+ * calls per row. updates: [{ row: <sheet row>, fields: { key: value } }].
+ */
+function writeFields_(name, updates) {
+  if (!updates || !updates.length) return;
+  var t = headersOf_(name), map = SCHEMAS[name], sh = t.sheet, last = sh.getLastRow();
+  if (last < 2) return;
+  var n = last - 1, byKey = {};
+  updates.forEach(function (u) { Object.keys(u.fields).forEach(function (k) { (byKey[k] = byKey[k] || []).push(u); }); });
+  Object.keys(byKey).forEach(function (k) {
+    var c = t.headers.indexOf(map[k]);
+    if (c < 0) return;
+    var range = sh.getRange(2, c + 1, n, 1), vals = range.getValues();
+    byKey[k].forEach(function (u) { if (u.row >= 2 && u.row <= last) vals[u.row - 2][0] = cellValue_(u.fields[k]); });
+    range.setValues(vals);
+  });
+}
+
 // ---- Deals.gs ----
 /**
  * Deals.gs — deal submission, media (photos / video) and status management.
@@ -4070,15 +4109,21 @@ function marketsIn_(text) {
 
 // ---------- intake context ----------
 
+var INTAKE_CTX_KEYS = ['id', 'email', 'phone', 'company', 'firstName', 'lastName', 'mailingAddress', 'status', 'notes', 'source',
+  'purchases', 'purchaseCount', 'lastPurchase', 'lastPurchaseAddress', 'recordRef'];
+
 function intakeCtx_() {
-  var table = readTable_(SHEET.INVESTORS);
-  var ctx = { byEmail: {}, byKey: {}, refs: {}, logs: [], adds: [], updates: {}, cur: null };
+  // Only the columns intake needs (reading whole big sheets is what made runs slow).
+  var table = readCols_(SHEET.INVESTORS, INTAKE_CTX_KEYS);
+  var ctx = { byEmail: {}, byKey: {}, refs: {}, pfKeys: {}, logs: [], adds: [], updates: {}, cur: null };
   table.rows.forEach(function (r) {
     if (str_(r.email)) ctx.byEmail[lc_(r.email)] = r;
     var k = ownerKey_(r);
     if (k) ctx.byKey[k] = r;
+    var m = str_(r.recordRef).match(/pf:([^\s|]+)/);
+    if (m) ctx.pfKeys[m[1]] = true;   // investor database buyers already in the sheet
   });
-  readTable_(SHEET.INTAKE).rows.forEach(function (l) {
+  readCols_(SHEET.INTAKE, ['ref']).rows.forEach(function (l) {
     if (!l.ref) return;
     ctx.refs[l.ref] = true;
     String(l.ref).split(';').forEach(function (r) { if (r) ctx.refs[r] = true; }); // one buyer can cover several sales
@@ -4532,6 +4577,19 @@ function sendIntakeSummary_(adds) {
 
 // ---------- client API ----------
 
+/** The newest rows of the Buyer Intake Log, without reading the whole sheet. */
+function intakeLogTail_(n) {
+  var t = headersOf_(SHEET.INTAKE), sh = t.sheet, last = sh.getLastRow(), map = SCHEMAS[SHEET.INTAKE];
+  if (last < 2) return [];
+  var from = Math.max(2, last - n + 1), data = sh.getRange(from, 1, last - from + 1, t.headers.length).getValues(), out = [];
+  for (var i = data.length - 1; i >= 0; i--) {
+    var o = {};
+    Object.keys(map).forEach(function (k) { var c = t.headers.indexOf(map[k]); o[k] = c > -1 ? data[i][c] : ''; });
+    if (o.id || o.name) out.push(o);
+  }
+  return out;
+}
+
 function getIntakeStatus() {
   requireRole_('Viewer');
   var s = getSettings_();
@@ -4543,8 +4601,8 @@ function getIntakeStatus() {
   }
   var last = null;
   try { last = s.LAST_INTAKE_RESULT ? JSON.parse(s.LAST_INTAKE_RESULT) : null; } catch (e) { last = null; }
-  var log = readTable_(SHEET.INTAKE).rows.slice(-80).reverse();
-  var pending = readTable_(SHEET.INVESTORS).rows.filter(function (r) { return str_(r.status) === PENDING_REVIEW; }).length;
+  var log = intakeLogTail_(80);
+  var pending = readCols_(SHEET.INVESTORS, ['status']).rows.filter(function (r) { return str_(r.status) === PENDING_REVIEW; }).length;
   return toClient_({
     form: formInfo,
     daily: hasTrigger_('runBuyerIntake'),
@@ -6037,7 +6095,7 @@ function pfLead_(p) {
 /** Intake source: adds the next batch of investors from the pool. */
 function portfolioLeads_(ctx, howMany) {
   var s = getSettings_();
-  var perRun = Math.max(1, Math.min(1000, howMany || parseInt(s.INTAKE_PORTFOLIO_PER_RUN, 10) || 500));
+  var perRun = Math.max(1, Math.min(2000, howMany || parseInt(s.INTAKE_PORTFOLIO_PER_RUN, 10) || 500));
   // leave time for skip tracing after this source; a build that doesn't fit continues next run
   var ready = pfEnsurePool_(Date.now() + Math.max(0, Math.min(150000, runTimeLeft_() - 150000)));
   var st = pfState_();
@@ -6045,17 +6103,25 @@ function portfolioLeads_(ctx, howMany) {
   var pool = readJsonFile_(st.poolId) || [];
   if (st.backfilled !== st.builtAt) { pfBackfill_(pool); st.backfilled = st.builtAt; pfSave_(st); }
   var added = 0, skipped = 0;
+  var logsBefore = ctx.logs.length, stoppedForTime = false;
   for (var i = 0; i < pool.length && added < perRun; i++) {
+    if (runTimeLeft_() < 90000) { stoppedForTime = true; break; }   // leave time to save; the rest come next pull
     var p = pool[i], ref = 'PF:' + p.key;
-    if (ctx.refs[ref]) continue;
+    if (ctx.refs[ref] || ctx.pfKeys[p.key]) continue;
     var lead = pfLead_(p);
     var k = ownerKey_(lead);
     if ((k && ctx.byKey[k]) || ctx.byKey['co|' + p.key]) { ctx.refs[ref] = true; skipped++; continue; }   // already in your list
     if (addLead_(ctx, INTAKE_SOURCES.portfolio.label, lead, ref, lead.criteria) === 'added') added++;
   }
-  var left = pool.filter(function (p) { return !ctx.refs['PF:' + p.key]; }).length;
+  // one summary line in the Buyer Intake Log instead of one row per buyer (keeps the log small and runs fast)
+  if (added) {
+    ctx.logs.splice(logsBefore, ctx.logs.length - logsBefore);
+    ctx.logs.push({ id: shortId_('B-'), received: new Date(), source: INTAKE_SOURCES.portfolio.label, name: added + ' investors', email: '', phone: '',
+      result: 'Added ' + added + ' buyers from the investor database', investorId: '', details: 'Batch of ' + added + (stoppedForTime ? ' (stopped early to stay within the time limit)' : ''), ref: '' });
+  }
+  var left = pool.filter(function (p) { return !ctx.refs['PF:' + p.key] && !ctx.pfKeys[p.key]; }).length;
   st.remaining = left; pfSave_(st);
-  return pool.length + ' investors in the database · ' + left + ' not added yet' + (skipped ? ' · ' + skipped + ' already in your list' : '') +
+  return (stoppedForTime ? 'Stopped at ' + added + ' to stay within the time limit (click again for more) · ' : '') + pool.length + ' investors in the database · ' + left + ' not added yet' + (skipped ? ' · ' + skipped + ' already in your list' : '') +
     (st.errors && st.errors.length ? ' · some areas unavailable: ' + st.errors.join('; ') : '');
 }
 
@@ -6083,12 +6149,13 @@ function pullInvestorsNow(howMany) {
   _lockDepth = 1; _lock = lock;
   try {
     if (!_runStart) _runStart = Date.now();
-    var n = Math.max(1, Math.min(1000, parseInt(howMany, 10) || 500));
+    var n = Math.max(1, Math.min(2000, parseInt(howMany, 10) || 500));
     var ctx = intakeCtx_();
     ctx.cur = { added: 0, updated: 0, duplicate: 0, skipped: 0 };
     var note = portfolioLeads_(ctx, n);
     flushIntake_(ctx);
-    return { added: ctx.adds.length, note: note, status: getIntakeStatus(), investors: listInvestors() };
+    // only the new buyers go back to the page (sending the whole list made big pulls slow)
+    return { added: ctx.adds.length, note: note, status: getIntakeStatus(), newInvestors: ctx.adds.map(cleanInvestorRow_) };
   } finally { _lockDepth = 0; _lock = null; lock.releaseLock(); }
 }
 
@@ -7064,10 +7131,15 @@ function parseAddress_(s) {
 }
 
 /** Buyers that still need contact info, new buyers first. */
+/** Columns skip tracing reads (reading only these keeps big sheets fast). */
+var SKIP_KEYS = ['id', 'status', 'email', 'phone', 'optOut', 'tier', 'company', 'firstName', 'lastName', 'mailingAddress', 'lastPurchaseAddress',
+  'purchases', 'markets', 'recordRef', 'notes', 'skipTraced', 'skipTraceResult', 'webSearched'];
+function skipRows_() { return readCols_(SHEET.INVESTORS, SKIP_KEYS).rows; }
+
 function skipTraceCandidates_(ids) {
   var s = getSettings_();
   var activeToo = bool_(s.SKIPTRACE_ACTIVE_TOO);
-  var t = readTable_(SHEET.INVESTORS);
+  var t = { rows: skipRows_() };
   var want = ids ? ids.reduce(function (m, id) { m[id] = true; return m; }, {}) : null;
   var fixed = !!PropertiesService.getScriptProperties().getProperty('ST_OWNER_FIX');
   return t.rows.filter(function (r) {
@@ -7207,7 +7279,7 @@ function skipTraceRun_(ids) {
   var max = Math.max(1, parseInt(s.SKIPTRACE_MAX_PER_RUN, 10) || 100);
   var cands = skipTraceCandidates_(ids).slice(0, Math.min(max, room));
   if (!cands.length) { out.note = 'No buyers missing an email.'; return out; }
-  var t = readTable_(SHEET.INVESTORS);
+  var t = { rows: skipRows_() };
   var rowOf = {};
   t.rows.forEach(function (r) { rowOf[r.id] = r._row; });
   var byId = {}, results = {};
@@ -7302,7 +7374,7 @@ function skipTraceRun_(ids) {
 
   var today = fmtDate_(new Date(), 'MMM d, yyyy');
   var via = provider === 'dealmachine' ? ' (DealMachine)' : ' (BatchData)';
-  var notReached = 0;
+  var notReached = 0, batch = [];
   cands.forEach(function (inv) {
     var r = results[inv.id], f = { skipTraced: new Date(), updated: new Date() };
     var lookable = skipTraceRequest_(inv, false) || (provider === 'dealmachine' && apnOf_(inv));
@@ -7330,9 +7402,10 @@ function skipTraceRun_(ids) {
       if (f.email) notes = notes.replace(/\s*Skip traced[^.]*\./g, '');
       f.notes = (notes + ' Skip traced' + via + ' ' + today + ': ' + extra.join('; ') + '.').trim().slice(0, 1500);
     }
-    if (rowOf[inv.id]) updateObject_(SHEET.INVESTORS, rowOf[inv.id], f);
+    if (rowOf[inv.id]) batch.push({ row: rowOf[inv.id], fields: f });
     out.traced++;
   });
+  writeFields_(SHEET.INVESTORS, batch);   // one write per column for the whole batch
   out.note = out.traced + ' skip traced' + via + ': ' + out.emails + ' emails, ' + out.phones + ' phones found' + (out.noMatch ? ', ' + out.noMatch + ' no match' : '') +
     (sent < cands.length ? ', ' + (cands.length - sent) + ' without an address' : '') + (notReached ? ', ' + notReached + ' continue next run' : '');
   setSetting_('LAST_SKIPTRACE', JSON.stringify({ at: new Date().toISOString(), note: out.note }));
@@ -7342,7 +7415,7 @@ function skipTraceRun_(ids) {
 /** Buyers missing an email that a connected service hasn't tried yet. */
 function skipTraceWaiting_() {
   var s = getSettings_(), activeToo = bool_(s.SKIPTRACE_ACTIVE_TOO), prov = !!skipProvider_(), px = !!pxKey_();
-  return readTable_(SHEET.INVESTORS).rows.filter(function (r) {
+  return skipRows_().filter(function (r) {
     if (str_(r.email) || bool_(r.optOut)) return false;
     var st = str_(r.status);
     if (!(st === PENDING_REVIEW || (activeToo && st === 'Active'))) return false;
@@ -7353,7 +7426,7 @@ function skipTraceWaiting_() {
 /** Why buyers waiting for review still have no email (shown on the Skip Trace card). */
 function skipTraceBreakdown_() {
   var out = { total: 0, notYet: 0, noAddress: 0, noMatch: 0, previousOwner: 0, phoneOnly: 0, web: 0 };
-  readTable_(SHEET.INVESTORS).rows.forEach(function (r) {
+  skipRows_().forEach(function (r) {
     if (str_(r.status) !== PENDING_REVIEW || str_(r.email)) return;
     out.total++;
     var t = str_(r.skipTraceResult);
@@ -7443,7 +7516,7 @@ function setInvestorContact(id, email, phone) {
   if (email && !isEmail_(email)) throw new Error('That email address doesn\'t look right.');
   if (!email && !phone) throw new Error('Enter an email or a phone number.');
   return withLock_(function () {
-    var t = readTable_(SHEET.INVESTORS);
+    var t = { rows: skipRows_() };
     var inv = t.rows.filter(function (r) { return r.id === id; })[0];
     if (!inv) throw new Error('Buyer not found.');
     if (email) {
@@ -7475,7 +7548,7 @@ function skipTraceDiagnose(howMany) {
   requireRole_('Rep');
   var n = Math.max(1, Math.min(10, parseInt(howMany, 10) || 5));
   var out = { provider: skipProvider_(), perplexity: !!pxKey_(), rows: [], errors: [] };
-  var cands = readTable_(SHEET.INVESTORS).rows.filter(function (r) {
+  var cands = skipRows_().filter(function (r) {
     return !str_(r.email) && !bool_(r.optOut) && str_(r.status) === PENDING_REVIEW && (skipTraceRequest_(r, false) || apnOf_(r));
   }).slice(0, n);
   out.candidates = cands.length;
@@ -7786,7 +7859,7 @@ function webTraceRun_(ids) {
   var max = Math.max(1, parseInt(s.SKIPTRACE_MAX_PER_RUN, 10) || 100);
   var activeToo = bool_(s.SKIPTRACE_ACTIVE_TOO);
   var want = ids ? ids.reduce(function (m, id) { m[id] = true; return m; }, {}) : null;
-  var t = readTable_(SHEET.INVESTORS);
+  var t = { rows: skipRows_() };
   var cands = t.rows.filter(function (r) {
     if (str_(r.email) || bool_(r.optOut)) return false;
     if (want) return !!want[r.id];
@@ -8964,7 +9037,7 @@ VIEWS.intake = {
           cfg('INTAKE_PORTFOLIO_PER_RUN', 'Added each run', 'number') + cfg('INTAKE_PORTFOLIO_MIN', 'Company owns at least (properties)', 'number') + '</div>' +
         (pf.builtAt ? '<div class="small muted">Database refreshed ' + esc(ago(pf.builtAt)) + '. ' + (pf.errors && pf.errors.length ? '<span style="color:var(--amber)">Some areas were unavailable: ' + esc(pf.errors.join('; ')) + '</span>' : '') + '</div>' : '<div class="small muted">The database is built on the first run (takes one or two runs), then buyers start arriving.</div>') +
         '<div class="row"><button class="btn sm primary" data-act="intakeSave" data-src="portfolio">Save</button>' +
-          '<span class="small muted" style="margin-left:8px">Pull now:</span><input type="number" id="pullN" min="1" max="1000" value="' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + '" style="width:90px"><button class="btn sm" data-act="pfPull">Pull buyers now</button>' +
+          '<span class="small muted" style="margin-left:8px">Pull now:</span><input type="number" id="pullN" min="1" max="2000" value="' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + '" style="width:90px"><button class="btn sm" data-act="pfPull">Pull buyers now</button>' +
           '<button class="btn sm ghost" data-act="pfRebuild">Refresh database on next run</button></div>') + '</div>';
     }
     h += '<div class="grid" style="margin-bottom:18px;grid-template-columns:1.35fr 1fr;align-items:start">' +
@@ -9657,12 +9730,12 @@ const ACT = {
     else { try { document.execCommand('copy'); done(); } catch (e) { toast('Select the link and copy it.', 'warn'); } }
   },
   pfPull: async el => {
-    const n = Math.max(1, Math.min(1000, +(($('#pullN') || {}).value || el.dataset.n || 500)));
+    const n = Math.max(1, Math.min(2000, +(($('#pullN') || {}).value || el.dataset.n || 500)));
     if (el.disabled) return;
     const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spinner"></span> Pulling ' + n + ' buyers…';
     try {
       const r = await api('pullInvestorsNow', n);
-      S.intake = r.status; S.investors = r.investors; S.intakeShow = 100;
+      S.intake = r.status; S.investors = S.investors.concat(r.newInvestors || []);
       toast(r.added ? '<b>' + r.added + '</b> new buyers added for review. Emails are filled in on the next morning / night run.' : 'No new buyers left in the database right now. ' + esc(r.note), r.added ? '' : 'warn');
       render();
     } catch (e) { fail(e); el.disabled = false; el.innerHTML = old; }

@@ -929,7 +929,7 @@ VIEWS.intake = {
           cfg('INTAKE_PORTFOLIO_PER_RUN', 'Added each run', 'number') + cfg('INTAKE_PORTFOLIO_MIN', 'Company owns at least (properties)', 'number') + '</div>' +
         (pf.builtAt ? '<div class="small muted">Database refreshed ' + esc(ago(pf.builtAt)) + '. ' + (pf.errors && pf.errors.length ? '<span style="color:var(--amber)">Some areas were unavailable: ' + esc(pf.errors.join('; ')) + '</span>' : '') + '</div>' : '<div class="small muted">The database is built on the first run (takes one or two runs), then buyers start arriving.</div>') +
         '<div class="row"><button class="btn sm primary" data-act="intakeSave" data-src="portfolio">Save</button>' +
-          '<span class="small muted" style="margin-left:8px">Pull now:</span><input type="number" id="pullN" min="1" max="1000" value="' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + '" style="width:90px"><button class="btn sm" data-act="pfPull">Pull buyers now</button>' +
+          '<span class="small muted" style="margin-left:8px">Pull now:</span><input type="number" id="pullN" min="1" max="2000" value="' + esc(v.INTAKE_PORTFOLIO_PER_RUN || 500) + '" style="width:90px"><button class="btn sm" data-act="pfPull">Pull buyers now</button>' +
           '<button class="btn sm ghost" data-act="pfRebuild">Refresh database on next run</button></div>') + '</div>';
     }
     h += '<div class="grid" style="margin-bottom:18px;grid-template-columns:1.35fr 1fr;align-items:start">' +
@@ -1622,12 +1622,12 @@ const ACT = {
     else { try { document.execCommand('copy'); done(); } catch (e) { toast('Select the link and copy it.', 'warn'); } }
   },
   pfPull: async el => {
-    const n = Math.max(1, Math.min(1000, +(($('#pullN') || {}).value || el.dataset.n || 500)));
+    const n = Math.max(1, Math.min(2000, +(($('#pullN') || {}).value || el.dataset.n || 500)));
     if (el.disabled) return;
     const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spinner"></span> Pulling ' + n + ' buyers…';
     try {
       const r = await api('pullInvestorsNow', n);
-      S.intake = r.status; S.investors = r.investors; S.intakeShow = 100;
+      S.intake = r.status; S.investors = S.investors.concat(r.newInvestors || []);
       toast(r.added ? '<b>' + r.added + '</b> new buyers added for review. Emails are filled in on the next morning / night run.' : 'No new buyers left in the database right now. ' + esc(r.note), r.added ? '' : 'warn');
       render();
     } catch (e) { fail(e); el.disabled = false; el.innerHTML = old; }
