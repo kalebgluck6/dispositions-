@@ -110,6 +110,7 @@ const NAV = [
 const TITLES = { dashboard: 'Dashboard', deals: 'Deals', dealForm: 'Submit a Deal', deal: 'Deal', investors: 'Investor Network', import: 'Import Investors', responses: 'Responses & Interested Buyers', jobs: 'Distribution History', settings: 'Settings', intake: 'New Buyers', pipeline: 'Disposition Pipeline', matching: 'Smart Buyer Matching', verification: 'Buyer Verification Center', offers: 'Offers & Negotiations', followups: 'Follow-Up Center', closing: 'Contract & Closing Tracker', tiers: 'Buyer Tiers', land: 'Land Buyers & Builders', analytics: 'Distribution Analytics', markets: 'Market Management', ceo: 'Performance Reports — CEO Dashboard' };
 
 function go(view, params) {
+  document.body.classList.remove('menu-open');
   S.view = view; S.params = params || {};
   if (view === 'dealForm') { S.form = null; S.pendingPhotos = []; S.photoPreviews = null; S.pendingVideo = null; }
   if (view === 'deal') { S.tracking = null; S.trackTab = S.params.tab || 'matches'; S.dealMatches = null; S.dealOffers = null; }
@@ -141,6 +142,12 @@ function renderChrome() {
   $('#quota').textContent = st.quota >= 0 ? st.quota.toLocaleString() + ' emails left today' : '';
   $('#sidefoot').innerHTML = esc((S.me && S.me.email) || st.user || '') + (S.me ? ' · <b style="color:var(--accent-soft)">' + esc(S.me.role) + '</b>' : '') + '<br><a href="' + esc(st.spreadsheetUrl) + '" target="_blank">Open database sheet ↗</a><br>v' + esc(st.version);
   $('#page-title').textContent = S.view === 'dealForm' && S.params.id ? 'Edit Deal' : (TITLES[S.view] || '');
+  // phone tab bar (hidden on computers)
+  const nPend = S.investors.filter(i => i.status === 'Pending Review').length;
+  const tab = (v, label, ic, extra) => '<a ' + (v ? 'data-go="' + v + '"' : 'data-act="menuToggle"') + ' class="' + (v && (S.view === v || (v === 'deals' && S.view === 'deal')) ? 'active' : '') + (extra || '') + '">' + icon(ic) + '<span>' + label + '</span></a>';
+  const tb = $('#tabbar');
+  if (tb) tb.innerHTML = tab('dashboard', 'Home', 'dash') + tab('deals', 'Deals', 'deals') + tab('dealForm', 'Submit', 'plus', ' tab-main') +
+    tab('intake', 'New Buyers' + (nPend ? ' <b class="tab-badge">' + (nPend > 999 ? '999+' : nPend) + '</b>' : ''), 'star') + tab('', 'Menu', 'layers');
 }
 
 function render() {
@@ -1661,6 +1668,8 @@ const ACT = {
     } catch (e) { fail(e); el.disabled = false; }
   },
   skipTraceAll: async el => skipTraceCall(el, []),
+  menuToggle: () => document.body.classList.toggle('menu-open'),
+  menuClose: () => document.body.classList.remove('menu-open'),
   skipDiag: async el => {
     const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spinner"></span> Testing…';
     try {

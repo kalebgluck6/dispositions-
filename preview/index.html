@@ -254,13 +254,35 @@ table.t td.nowrap { white-space: nowrap; }
 .bulkbar select { width: auto; }
 
 @media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, 1fr); } .g3 { grid-template-columns: 1fr 1fr; } }
+.menu-btn, .tabbar, .scrim { display: none; }
 @media (max-width: 860px) {
+  /* app layout on phones: slim top bar, slide-in menu, bottom tab bar */
   .app { grid-template-columns: 1fr; }
-  .sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; padding: 12px; }
-  .brand { border: 0; padding: 4px 10px; margin: 0; }
-  .nav { flex-direction: row; flex-wrap: wrap; }
-  .sidebar .foot { display: none; }
-  .g2, .g3, .g4 { grid-template-columns: 1fr; }
+  .sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: min(300px, 84vw); height: 100%; z-index: 70; transform: translateX(-102%); transition: transform .22s ease;
+    padding: calc(16px + env(safe-area-inset-top)) 14px calc(20px + env(safe-area-inset-bottom)); box-shadow: 0 0 40px rgba(0,0,0,.6); }
+  body.menu-open .sidebar { transform: none; }
+  .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 65; }
+  body.menu-open .scrim { display: block; }
+  .nav { flex-direction: column; }
+  .menu-btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; margin-right: 8px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; flex: 0 0 auto; }
+  .topbar { position: sticky; top: 0; z-index: 40; background: rgba(10,13,12,.96); backdrop-filter: blur(8px); padding-top: calc(10px + env(safe-area-inset-top)); padding-bottom: 10px; }
+  .topbar h1 { font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar .quota { display: none; }
+  .tabbar { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; background: rgba(6,8,7,.97); border-top: 1px solid var(--line);
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); backdrop-filter: blur(8px); }
+  .tabbar a { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 2px; color: var(--muted); font-size: 11px; text-decoration: none; cursor: pointer; position: relative; }
+  .tabbar a svg { width: 22px; height: 22px; }
+  .tabbar a.active { color: var(--accent-2); }
+  .tabbar a.tab-main svg { background: var(--accent); color: #fff; border-radius: 50%; padding: 6px; width: 34px; height: 34px; margin-top: -10px; }
+  .tab-badge { position: absolute; top: 0; right: 14%; background: var(--amber); color: #111; border-radius: 9px; padding: 0 5px; font-size: 10px; font-weight: 700; }
+  .content { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .toasts { bottom: calc(84px + env(safe-area-inset-bottom)) !important; }
+  .g2, .g3, .g4, .grid { grid-template-columns: 1fr !important; }   /* side-by-side sections stack on phones */
+  .main, .card, .grid > * { min-width: 0; }
+  .card { max-width: 100%; overflow-x: auto; }                         /* wide tables scroll inside their card */
+  html, body { overflow-x: hidden; }
+  .card .hd { flex-wrap: wrap; gap: 8px; }
+  .card .hd h3 { flex: 1 1 100%; }
   .content, .topbar { padding-left: 16px; padding-right: 16px; }
 }
 </style>
@@ -291,6 +313,7 @@ table.t td.nowrap { white-space: nowrap; }
     </aside>
     <main class="main">
       <header class="topbar">
+        <button class="menu-btn" data-act="menuToggle" aria-label="Menu"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         <h1 id="page-title">Dashboard</h1>
         <div class="spacer"></div>
         <span class="quota" id="quota"></span>
@@ -299,6 +322,9 @@ table.t td.nowrap { white-space: nowrap; }
       <div class="content" id="view"></div>
     </main>
   </div>
+
+  <div class="scrim" data-act="menuClose"></div>
+  <nav class="tabbar" id="tabbar"></nav>
 
   <div id="modal-root"></div>
   <div class="toasts" id="toasts"></div>
@@ -1221,8 +1247,10 @@ function doGet() {
   ensureSettings_();
   return HtmlService.createTemplateFromFile('Index')
     .evaluate()
-    .setTitle('SameDayInvestments · Deal Distribution')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setTitle('SameDay Dispo')   // the name shown under the app icon when installed
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
+    .addMetaTag('apple-mobile-web-app-capable', 'yes')
+    .addMetaTag('mobile-web-app-capable', 'yes')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
 }
 
@@ -8428,6 +8456,7 @@ const NAV = [
 const TITLES = { dashboard: 'Dashboard', deals: 'Deals', dealForm: 'Submit a Deal', deal: 'Deal', investors: 'Investor Network', import: 'Import Investors', responses: 'Responses & Interested Buyers', jobs: 'Distribution History', settings: 'Settings', intake: 'New Buyers', pipeline: 'Disposition Pipeline', matching: 'Smart Buyer Matching', verification: 'Buyer Verification Center', offers: 'Offers & Negotiations', followups: 'Follow-Up Center', closing: 'Contract & Closing Tracker', tiers: 'Buyer Tiers', land: 'Land Buyers & Builders', analytics: 'Distribution Analytics', markets: 'Market Management', ceo: 'Performance Reports — CEO Dashboard' };
 
 function go(view, params) {
+  document.body.classList.remove('menu-open');
   S.view = view; S.params = params || {};
   if (view === 'dealForm') { S.form = null; S.pendingPhotos = []; S.photoPreviews = null; S.pendingVideo = null; }
   if (view === 'deal') { S.tracking = null; S.trackTab = S.params.tab || 'matches'; S.dealMatches = null; S.dealOffers = null; }
@@ -8459,6 +8488,12 @@ function renderChrome() {
   $('#quota').textContent = st.quota >= 0 ? st.quota.toLocaleString() + ' emails left today' : '';
   $('#sidefoot').innerHTML = esc((S.me && S.me.email) || st.user || '') + (S.me ? ' · <b style="color:var(--accent-soft)">' + esc(S.me.role) + '</b>' : '') + '<br><a href="' + esc(st.spreadsheetUrl) + '" target="_blank">Open database sheet ↗</a><br>v' + esc(st.version);
   $('#page-title').textContent = S.view === 'dealForm' && S.params.id ? 'Edit Deal' : (TITLES[S.view] || '');
+  // phone tab bar (hidden on computers)
+  const nPend = S.investors.filter(i => i.status === 'Pending Review').length;
+  const tab = (v, label, ic, extra) => '<a ' + (v ? 'data-go="' + v + '"' : 'data-act="menuToggle"') + ' class="' + (v && (S.view === v || (v === 'deals' && S.view === 'deal')) ? 'active' : '') + (extra || '') + '">' + icon(ic) + '<span>' + label + '</span></a>';
+  const tb = $('#tabbar');
+  if (tb) tb.innerHTML = tab('dashboard', 'Home', 'dash') + tab('deals', 'Deals', 'deals') + tab('dealForm', 'Submit', 'plus', ' tab-main') +
+    tab('intake', 'New Buyers' + (nPend ? ' <b class="tab-badge">' + (nPend > 999 ? '999+' : nPend) + '</b>' : ''), 'star') + tab('', 'Menu', 'layers');
 }
 
 function render() {
@@ -9979,6 +10014,8 @@ const ACT = {
     } catch (e) { fail(e); el.disabled = false; }
   },
   skipTraceAll: async el => skipTraceCall(el, []),
+  menuToggle: () => document.body.classList.toggle('menu-open'),
+  menuClose: () => document.body.classList.remove('menu-open'),
   skipDiag: async el => {
     const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spinner"></span> Testing…';
     try {

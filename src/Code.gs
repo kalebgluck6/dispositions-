@@ -7,8 +7,10 @@ function doGet() {
   ensureSettings_();
   return HtmlService.createTemplateFromFile('Index')
     .evaluate()
-    .setTitle('SameDayInvestments · Deal Distribution')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setTitle('SameDay Dispo')   // the name shown under the app icon when installed
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
+    .addMetaTag('apple-mobile-web-app-capable', 'yes')
+    .addMetaTag('mobile-web-app-capable', 'yes')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
 }
 
