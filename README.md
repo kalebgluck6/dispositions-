@@ -363,7 +363,11 @@ On by default in **New Buyers → Investor Database**. It builds a database of e
 * **Rental owners:** companies with 2+ rental properties and individuals with 4+, in Norfolk, Virginia Beach, Portsmouth, Suffolk, Newport News, Isle of Wight, Williamsburg, James City, Gloucester, York, Richmond and northeast NC.
 * **Recent buyers:** companies that bought in Norfolk or York County in the last 2 years, and individuals with 2+ purchases.
 * **Short-term rentals:** Virginia Beach short-term rental license holders.
-* **Left out:** government, banks, nonprofits, HOAs, timeshares, apartment complexes, iBuyers and home builders.
+* **New-construction builders:** whoever owns the lots behind new-home building permits from the last 2 years (Norfolk and Virginia Beach). Companies need 2+ permits; individuals need 3+, so a homeowner building their own house is left out. Builders and developers holding 2+ lots anywhere in Hampton Roads, including Suffolk, are found by name (Homes, Builders, Construction, Development, and so on). Tagged **Builder**.
+* **Land buyers:** companies that bought vacant land in the last 2 years in Norfolk, Virginia Beach and York County. Virginia Beach buyers come from land sales matched to the March 2026 regional owner records. Tagged **Developer**, property type **Land**.
+* **Land holders:** companies owning 2+ vacant lots or land parcels in Virginia Beach, Norfolk, Portsmouth, Newport News, Isle of Wight, Williamsburg, James City, Gloucester, York, and Pasquotank (Elizabeth City), Camden, Currituck (Moyock), Perquimans and Chowan in NC. Individuals need 6+. Timber, rail, golf, utility and resort land is left out.
+* **Not covered:** Chesapeake, Hampton and Poquoson publish no owner names, so their land buyers and builders can't be found from free records.
+* **Left out:** government, banks, nonprofits, HOAs, timeshares, apartment complexes and iBuyers.
 
 About 7,300 investors as of December 2026.
 * **Every morning and night:** each run adds the next 500, best first. Change this under **Added each run**, up to 1,000.

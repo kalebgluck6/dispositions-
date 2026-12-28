@@ -29,8 +29,31 @@ var PF_STEPS = [
   { key: 'nc', label: 'Northeast NC', kind: 'nc' },
   { key: 'vbstr', label: 'Virginia Beach short-term rentals', kind: 'vbstr' },
   { key: 'nfkbuyers', label: 'Norfolk recent buyers', kind: 'nfkbuyers' },
-  { key: 'yorkbuyers', label: 'York County recent buyers', kind: 'yorkbuyers' }
+  { key: 'yorkbuyers', label: 'York County recent buyers', kind: 'yorkbuyers' },
+  // land buyers and new-construction builders
+  { key: 'nfkpermits', label: 'Norfolk new-home permits', kind: 'nfkpermits' },
+  { key: 'vbpermits', label: 'Virginia Beach new-home permits', kind: 'vbpermits' },
+  { key: 'vbland', label: 'Virginia Beach land buyers', kind: 'vbland' },
+  { key: 'nfkland', label: 'Norfolk land', kind: 'nfkland' },
+  { key: 'yorkland', label: 'York County land buyers', kind: 'yorkland' },
+  { key: 'hrland810', label: 'Virginia Beach', kind: 'hrland', fips: '810' },
+  { key: 'hrland740', label: 'Portsmouth', kind: 'hrland', fips: '740' },
+  { key: 'hrland700', label: 'Newport News', kind: 'hrland', fips: '700' },
+  { key: 'hrland093', label: 'Isle of Wight', kind: 'hrland', fips: '093' },
+  { key: 'hrland830', label: 'Williamsburg', kind: 'hrland', fips: '830' },
+  { key: 'hrland095', label: 'James City County', kind: 'hrland', fips: '095' },
+  { key: 'hrland073', label: 'Gloucester', kind: 'hrland', fips: '073' },
+  { key: 'hrland199', label: 'York County', kind: 'hrland', fips: '199' },
+  { key: 'hrbuilders', label: 'Hampton Roads builders', kind: 'hrbuilders' },
+  { key: 'ncland', label: 'Northeast NC land', kind: 'ncland' }
 ];
+var PF_NFK_PERMITS = 'fahm-yuh4';
+var PF_AREA_LABEL = { '810': 'Virginia Beach', '740': 'Portsmouth', '800': 'Suffolk', '700': 'Newport News', '093': 'Isle of Wight', '830': 'Williamsburg', '095': 'James City County', '073': 'Gloucester', '199': 'York County' };
+var PF_VB_PERMITS_URL = 'https://services2.arcgis.com/CyVvlIiUfRBmMQuu/arcgis/rest/services/Building_Permits_Applications_view/FeatureServer/0';
+var PF_VB_SALES_URL = 'https://services2.arcgis.com/CyVvlIiUfRBmMQuu/arcgis/rest/services/Property_Sales_/FeatureServer/0';
+// owner names that mean a home builder / developer
+var PF_BUILDER_NAME_SQL = ['HOMES', 'HOME BUILD', 'BUILDER', 'CONSTRUCTION', 'DEVELOPMENT', 'DEVELOPERS', 'COMMUNITIES', 'CONTRACTING', 'NVR', 'HORTON', 'LENNAR', 'PULTE', 'STANLEY MARTIN', 'LOTS', 'LAND CO'];
+var PF_BUILDER_NAME_RE = /\b(homes|home builders?|builders?|construction|developments?|developers?|communities|contracting|nvr|horton|lennar|pulte|stanley martin|lots|land co)\b/i;
 var PF_BUYER_DAYS = 730;   // recent buyers: purchases in the last 2 years
 var PF_PLACES = { '810': 'Virginia Beach', '740': 'Portsmouth', '800': 'Suffolk', '700': 'Newport News', '093': 'Isle of Wight County', '830': 'Williamsburg', '095': 'James City County', '073': 'Gloucester County', '199': 'York County' };
 var PF_NC_COUNTY_NAMES = { '37139': 'Pasquotank County', '37029': 'Camden County', '37053': 'Currituck County', '37143': 'Perquimans County', '37041': 'Chowan County' };
@@ -38,7 +61,10 @@ var PF_MAX = function (field, as) { return { statisticType: 'max', onStatisticFi
 /** "0123 MAIN ST" → "123 Main St"; parcels without a street number give no address. */
 function pfStreet_(x) {
   var t = str_(x).replace(/\s+/g, ' ').replace(/^0+(?=\d)/, '');
-  return /^[1-9]\d*[A-Z]?\s+\S/i.test(t) ? titleCase_(t) : '';
+  if (!/^[1-9]\d*[A-Z]?\s+\S/i.test(t)) return '';
+  // "862 37TH ST" → "862 37th St": title-case words, including street types like ST / RD / AV / BLVD
+  return titleCase_(t).replace(/\b(ST|RD|DR|LN|AV|AVE|BLVD|CT|CIR|PL|TER|TERR|HWY|PKWY|WAY|LOOP|TRL|SQ|PT|XING|RUN|ROW)\b/g, function (w) { return w.charAt(0) + w.slice(1).toLowerCase(); })
+    .replace(/\b(\d+)(ST|ND|RD|TH)\b/g, function (m, n, x) { return n + x.toLowerCase(); });
 }
 var PF_NC_COUNTIES = { '37139': 'Elizabeth City', '37029': 'Camden', '37053': 'Currituck', '37143': 'Hertford', '37041': 'Edenton' };
 var PF_VB_STR_URL = 'https://services2.arcgis.com/CyVvlIiUfRBmMQuu/arcgis/rest/services/Short_Term_Rental_Business_Licesnse/FeatureServer/0';
@@ -47,10 +73,12 @@ var PF_VB_STR_URL = 'https://services2.arcgis.com/CyVvlIiUfRBmMQuu/arcgis/rest/s
 var PF_EXCLUDE_RE = /\b(usa|us park|housing|community|authority|school|board|supervisors|unknown|navy|army|government|cartus|sirva|relocation|relo|opendoor|offerpad|hoa|homeowners|owners? assoc\w*|civic|foundation|council|salvation|ymca|ywca|lodge|masonic|american legion|telephone|verizon|wyndham|marriott|hilton|resorts?|timeshare|vacation village|plantation|club|apartments?|townhouses|townhomes|manor|senior|elderly|affordable|preservation|limited partnership|tcb|healthcare|medical|clinic|audubon|nature conservancy|conservancy|park service|wildlife|vbcdc|prha|nrha|hrha|rrha|chrha)\b/i;
 var PF_BUILDER_RE = /\b(nvr|ryan homes|d ?r horton|lennar|pulte|stanley martin|toll brothers|kb home|meritage|hhhunt|eagle construction|dragas|kotarides|richmond american|dream finders|smith douglas|centex|beazer|at va rose hill)\b/i;
 
+var PF_LAND_EXCLUDE_RE = /\b(timber|forest products|railway|golf|pottery|shipyard|ship yard|colonial williamsburg|vacations|vacation|cemetery|airport|port of|power|energy|solar|cellular|tower|cooperative|co-op|r\s*&\s*h\s*a|n\s*n\s*r|rha)\b|\b(county|city|town)\s*$|\b(place|house|village|court|towers|gardens|commons|terrace)\s+(lp|l\s*p|limited partnership)\b/i;
+
 function pfExcluded_(name) {
   var n = str_(name);
   if (!n || normKey_(n).length < 3) return true;
-  return INSTITUTION_RE.test(n) || PF_EXCLUDE_RE.test(n) || PF_BUILDER_RE.test(n);
+  return INSTITUTION_RE.test(n) || PF_EXCLUDE_RE.test(n) || PF_LAND_EXCLUDE_RE.test(n);
 }
 function pfCleanName_(n) {
   return str_(n).replace(/\s+c\/o\s+.*$/i, '').replace(/\b(etal|et al|et ux|et vir)\b\.?/ig, '').replace(/\s*[&\/,]\s*$/, '').replace(/\s+/g, ' ').trim();
@@ -147,6 +175,97 @@ function pfStep_(step) {
         addr: st ? st + ', York County, VA' : '' };
     });
   }
+  if (step.kind === 'hrland') {
+    // owners of 2+ vacant parcels (no building value)
+    return pfArcGroups_(HRGEO_URL, "FIPS='" + step.fips + "' AND (IMPVALUE = 0 OR IMPVALUE IS NULL) AND LNDVALUE > 3000",
+      ['OWNERNME1', 'MLADDRESS', 'MLCITY', 'MLSTATE', 'MLZIP5'], 'OBJECTID', '', 2, [PF_MAX('PARCELID', 'apn'), PF_MAX('PSTLADDRESS', 'addr')]).map(function (a) {
+      var st = pfStreet_(a.addr);
+      return { name: a.ownernme1, mailing: mailing_(a.mladdress, a.mlcity, a.mlstate, a.mlzip5), land: Number(a.n) || 0, city: step.label,
+        addr: st ? st + ', ' + PF_PLACES[step.fips] + ', VA' : '', apn: a.apn ? '51' + step.fips + ':' + String(a.apn).trim() : '' };
+    });
+  }
+  if (step.kind === 'hrbuilders') {
+    // builder / developer names holding 2+ parcels anywhere in Hampton Roads (catches Suffolk, which has no values)
+    var fipsList = Object.keys(PF_PLACES).map(function (f) { return "'" + f + "'"; }).join(',');
+    var like = PF_BUILDER_NAME_SQL.map(function (w) { return "UPPER(OWNERNME1) LIKE '%" + w + "%'"; }).join(' OR ');
+    return pfArcGroups_(HRGEO_URL, 'FIPS IN (' + fipsList + ') AND (' + like + ')', ['OWNERNME1', 'MLADDRESS', 'MLCITY', 'MLSTATE', 'MLZIP5', 'FIPS'], 'OBJECTID', '', 2,
+      [PF_MAX('PARCELID', 'apn'), PF_MAX('PSTLADDRESS', 'addr')]).map(function (a) {
+      var st = pfStreet_(a.addr), f = String(a.fips || '');
+      return { name: a.ownernme1, mailing: mailing_(a.mladdress, a.mlcity, a.mlstate, a.mlzip5), lots: Number(a.n) || 0, builder: true, city: PF_AREA_LABEL[f] || 'Hampton Roads',
+        addr: st && PF_PLACES[f] ? st + ', ' + PF_PLACES[f] + ', VA' : '', apn: a.apn && f ? '51' + f + ':' + String(a.apn).trim() : '' };
+    }).filter(function (r) { return PF_BUILDER_NAME_RE.test(r.name); });
+  }
+  if (step.kind === 'ncland') {
+    var codes2 = Object.keys(PF_NC_COUNTIES).map(function (c) { return "'" + c + "'"; }).join(',');
+    return pfArcGroups_(NCONEMAP_URL, 'stcntyfips IN (' + codes2 + ') AND improvval = 0 AND landval > 3000', ['ownname', 'mailadd', 'mcity', 'mstate', 'mzip', 'stcntyfips'], 'objectid', '', 2,
+      [PF_MAX('siteadd', 'addr'), PF_MAX('parno', 'apn')]).map(function (a) {
+      var st = pfStreet_(a.addr);
+      return { name: a.ownname, mailing: mailing_(a.mailadd, a.mcity, a.mstate, a.mzip), land: Number(a.n) || 0, city: PF_NC_COUNTIES[a.stcntyfips] || 'Elizabeth City',
+        builder: PF_BUILDER_NAME_RE.test(a.ownname || ''),
+        addr: st ? st + ', ' + (PF_NC_COUNTY_NAMES[a.stcntyfips] || 'Pasquotank County') + ', NC' : '', apn: a.apn ? a.stcntyfips + ':' + String(a.apn).trim() : '' };
+    });
+  }
+  if (step.kind === 'nfkland') {
+    var since3 = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
+    var base = 'https://data.norfolk.gov/resource/' + norfolkDataset_() + '.json?';
+    var land = pfSocrata_(base + ['$select=' + encodeURIComponent("owner,count(parcel_id) as n,max(transfer_date) as last," + PF_NFK_ADDR),
+      '$where=' + encodeURIComponent("property_use = 'Vacant Land'"), '$group=owner', '$having=' + encodeURIComponent('count(parcel_id) >= 2'), '$limit=20000'].join('&'));
+    var bought = pfSocrata_(base + ['$select=' + encodeURIComponent("owner,count(parcel_id) as n,max(transfer_date) as last," + PF_NFK_ADDR),
+      '$where=' + encodeURIComponent("property_use = 'Vacant Land' AND transfer_date >= '" + since3 + "' AND consideration >= 5000"), '$group=owner', '$limit=20000'].join('&'));
+    return land.map(function (a) { return { name: a.owner, mailing: '', land: Number(a.n) || 0, city: 'Norfolk', addr: pfNorfolkAddr_(a.addr) }; })
+      .concat(bought.map(function (a) { return { name: a.owner, mailing: '', landBuys: Number(a.n) || 0, last: String(a.last || '').slice(0, 10), city: 'Norfolk', addr: pfNorfolkAddr_(a.addr) }; }));
+  }
+  if (step.kind === 'yorkland') {
+    var yk2 = WATCH_SOURCES.filter(function (w) { return w.key === 'york'; })[0];
+    var since4 = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
+    return pfArcGroups_(yk2.url, "transferDate >= DATE '" + since4 + "' AND consideration >= 5000 AND (UPPER(useDescription) LIKE '%VACANT%' OR currImprovementVal = 0)",
+      ['ownerName', 'ownerAddress1', 'ownerCity', 'ownerState', 'ownerZip'], 'OBJECTID', '', 1, [PF_MAX('transferDate', 'last'), PF_MAX('ADDRESS', 'addr')]).map(function (a) {
+      var st = pfStreet_(a.addr);
+      return { name: a.ownername, mailing: mailing_(a.owneraddress1, a.ownercity, a.ownerstate, a.ownerzip), landBuys: Number(a.n) || 0,
+        last: a.last ? fmtDate_(new Date(a.last), 'yyyy-MM-dd') : '', city: 'Yorktown', addr: st ? st + ', York County, VA' : '' };
+    });
+  }
+  if (step.kind === 'nfkpermits') {
+    // new-home building permits (last 2 years) → who owns the lot being built on
+    var since5 = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
+    var permits = pfSocrata_('https://data.norfolk.gov/resource/' + PF_NFK_PERMITS + '.json?' + ['$select=gpin,address,application_date',
+      '$where=' + encodeURIComponent("type='Building' AND use_class='Residential' AND work_type='New' AND application_date >= '" + since5 + "'"), '$limit=10000'].join('&'));
+    var gp = {}; permits.forEach(function (x) { if (x.gpin) gp[x.gpin] = x; });
+    var ids = Object.keys(gp), owners = {};
+    for (var i = 0; i < ids.length; i += 50) {
+      var chunk = ids.slice(i, i + 50).filter(function (g) { return /^\d+$/.test(g); });
+      if (!chunk.length) continue;
+      try {
+        pfSocrata_('https://data.norfolk.gov/resource/' + norfolkDataset_() + '.json?' + ['$select=gpin,owner',
+          '$where=' + encodeURIComponent('gpin in (' + chunk.map(function (g) { return "'" + g + "'"; }).join(',') + ')'), '$limit=5000'].join('&'))
+          .forEach(function (r) { owners[r.gpin] = r.owner; });
+      } catch (e) { /* skip a batch the server rejects */ }
+    }
+    return pfCountBuilders_(permits.map(function (x) { return { owner: owners[x.gpin], addr: x.address, date: x.application_date }; }), 'Norfolk', 'Norfolk, VA');
+  }
+  if (step.kind === 'vbpermits') {
+    var since6 = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy/MM/dd');
+    var vp = pfArcAll_(PF_VB_PERMITS_URL, "ConstructionType='Residential' AND PermitType='Building' AND WorkType='New' AND ApplicationDate >= '" + since6 + "'", 'OBJECTID,GPIN,StreetAddress,ApplicationDate');
+    var vown = pfHrOwners_('810', vp.map(function (x) { return String(x.GPIN || '').trim(); }));
+    return pfCountBuilders_(vp.map(function (x) { var o = vown[String(x.GPIN || '').trim()] || {}; return { owner: o.OWNERNME1, mailing: o.mail, addr: x.StreetAddress, apn: o.PARCELID ? '51810:' + o.PARCELID : '', date: String(x.ApplicationDate || '').replace(/\//g, '-') }; }), 'Virginia Beach', 'Virginia Beach, VA');
+  }
+  if (step.kind === 'vbland') {
+    // vacant-land sales (last 2 years) → who owned them at the latest regional update = the land buyer
+    var since7 = fmtDate_(new Date(Date.now() - PF_BUYER_DAYS * 86400000), 'yyyy-MM-dd');
+    var ls = pfArcAll_(PF_VB_SALES_URL, "Sales_Date >= DATE '" + since7 + "' AND Sale_Price >= 10000 AND Improvement_Value = 0", 'OBJECTID,GPIN,Street_Address,Sales_Date');
+    var lown = pfHrOwners_('810', ls.map(function (x) { return String(x.GPIN || '').trim(); }));
+    var by = {};
+    ls.forEach(function (x) {
+      var o = lown[String(x.GPIN || '').trim()];
+      if (!o || !o.OWNERNME1) return;
+      var g = by[o.OWNERNME1] || (by[o.OWNERNME1] = { name: o.OWNERNME1, mailing: o.mail, landBuys: 0, last: '', city: 'Virginia Beach', addr: '', apn: '' });
+      g.landBuys++;
+      var d = x.Sales_Date ? fmtDate_(new Date(x.Sales_Date), 'yyyy-MM-dd') : '';
+      if (d > g.last) g.last = d;
+      if (!g.addr) { var st = pfStreet_(x.Street_Address); if (st) g.addr = st + ', Virginia Beach, VA'; g.apn = '51810:' + o.PARCELID; }
+    });
+    return Object.keys(by).map(function (k) { return by[k]; });
+  }
   if (step.kind === 'vbstr') {
     var rows = [], last = 0;
     for (var guard = 0; guard < 40; guard++) {
@@ -177,6 +296,60 @@ function pfStep_(step) {
 }
 
 /** Merges step rows into the pool (by owner). */
+var PF_NFK_ADDR = "max(property_street_number || ' ' || property_street_name || ' ' || property_street_type || '|' || property_zip) as addr";
+
+function pfSocrata_(url) {
+  var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('Norfolk open data unavailable (' + res.getResponseCode() + ').');
+  var j = JSON.parse(res.getContentText());
+  if (!Array.isArray(j)) throw new Error('Norfolk open data query failed.');
+  return j;
+}
+
+/** All rows of an ArcGIS layer for a where clause (pages by OBJECTID). */
+function pfArcAll_(url, where, fields) {
+  var rows = [], last = 0;
+  for (var guard = 0; guard < 30; guard++) {
+    var r = arcQuery_(url, { where: '(' + where + ') AND OBJECTID > ' + last, outFields: fields, orderByFields: 'OBJECTID ASC', resultRecordCount: 2000, returnGeometry: 'false' });
+    var f = r.features || [];
+    f.forEach(function (x) { rows.push(x.attributes); });
+    if (!f.length || (f.length < 2000 && !r.exceededTransferLimit)) break;
+    last = f[f.length - 1].attributes.OBJECTID;
+  }
+  return rows;
+}
+
+/** Current regional owners of the given parcel ids: { PARCELID: { OWNERNME1, PARCELID, mail } }. */
+function pfHrOwners_(fips, ids) {
+  var uniq = {}, out = {};
+  ids.forEach(function (g) { if (/^[0-9A-Za-z]+$/.test(g)) uniq[g] = true; });
+  var list = Object.keys(uniq);
+  for (var i = 0; i < list.length; i += 150) {
+    var chunk = list.slice(i, i + 150).map(function (g) { return "'" + g + "'"; }).join(',');
+    var r = arcQuery_(HRGEO_URL, { where: "FIPS='" + fips + "' AND PARCELID IN (" + chunk + ')', outFields: 'PARCELID,OWNERNME1,MLADDRESS,MLCITY,MLSTATE,MLZIP5', returnGeometry: 'false' });
+    (r.features || []).forEach(function (x) {
+      var a = x.attributes;
+      out[a.PARCELID] = { OWNERNME1: a.OWNERNME1, PARCELID: a.PARCELID, mail: mailing_(a.MLADDRESS, a.MLCITY, a.MLSTATE, a.MLZIP5) };
+    });
+  }
+  return out;
+}
+
+/** Permits → builders: owners with new-home permits, counted. */
+function pfCountBuilders_(items, city, place) {
+  var by = {};
+  items.forEach(function (x) {
+    if (!x.owner) return;
+    var g = by[x.owner] || (by[x.owner] = { name: x.owner, mailing: x.mailing || '', newHomes: 0, last: '', city: city, builder: true, addr: '', apn: x.apn || '' });
+    g.newHomes++;
+    var d = String(x.date || '').slice(0, 10);
+    if (d > g.last) g.last = d;
+    if (!g.addr) { var st = pfStreet_(x.addr); if (st) g.addr = st + ', ' + place; }
+    if (!g.apn && x.apn) g.apn = x.apn;
+  });
+  return Object.keys(by).map(function (k) { return by[k]; });
+}
+
 function pfNorfolkAddr_(x) {
   var parts = str_(x).split('|'), st = pfStreet_(parts[0]), zip = String(parts[1] || '').slice(0, 5);
   return st ? st + ', Norfolk, VA' + (/^\d{5}$/.test(zip) ? ' ' + zip : '') : '';
@@ -188,7 +361,23 @@ function pfMerge_(pool, rows) {
     if (pfExcluded_(name)) return;
     if (r.avgv && r.avgv > 1500000) return;   // apartment complexes and commercial owners
     var k = normKey_(name);
-    var p = pool[k] || (pool[k] = { name: name, mailing: '', n: 0, str: 0, buys: 0, last: '', cities: {}, ex: [], avgv: 0, vn: 0, addr: '', apn: '' });
+    var p = pool[k] || (pool[k] = { name: name, mailing: '', n: 0, str: 0, buys: 0, last: '', cities: {}, ex: [], avgv: 0, vn: 0, addr: '', apn: '',
+      land: 0, landBuys: 0, lots: 0, newHomes: 0, builder: false, landCities: {}, buildCities: {} });
+    ['land', 'landBuys', 'lots', 'newHomes'].forEach(function (f) { p[f] = p[f] || 0; });
+    p.landCities = p.landCities || {}; p.buildCities = p.buildCities || {};
+    if (r.builder || PF_BUILDER_RE.test(name)) p.builder = true;
+    if (r.land || r.landBuys || r.lots || r.newHomes) {
+      if (!p.addr && r.addr) p.addr = r.addr;
+      if (!p.apn && r.apn) p.apn = r.apn;
+      if (!p.mailing && r.mailing) p.mailing = r.mailing;
+      if (r.land) { p.land += r.land; p.landCities[r.city] = (p.landCities[r.city] || 0) + r.land; }
+      if (r.landBuys) { p.landBuys += r.landBuys; p.landCities[r.city] = p.landCities[r.city] || 0; }
+      if (r.lots) { p.lots = Math.max(p.lots, 0) + r.lots; p.buildCities[r.city] = (p.buildCities[r.city] || 0) + r.lots; }
+      if (r.newHomes) { p.newHomes += r.newHomes; p.buildCities[r.city] = (p.buildCities[r.city] || 0) + r.newHomes; }
+      if (r.last && r.last > (p.last || '')) p.last = r.last;
+      if (!p.cities[r.city]) p.cities[r.city] = 0;
+      return;
+    }
     // a property this investor owns (for skip tracing): street address and / or parcel number
     if (!p.addr && r.addr) p.addr = r.addr;
     if (!p.apn && r.apn) p.apn = r.apn;
@@ -228,9 +417,13 @@ function pfEnsurePool_(deadlineMs) {
   var minCo = Math.max(1, parseInt(getSettings_().INTAKE_PORTFOLIO_MIN, 10) || 2);
   var list = Object.keys(work.pool).map(function (k) { var p = work.pool[k]; p.key = k; p.buys = p.buys || 0; return p; }).filter(function (p) {
     var co = isCompany_(p.name);
-    return p.n >= (co ? minCo : Math.max(4, minCo * 2)) || p.str >= (co ? 1 : 2) || p.buys >= (co ? 1 : 2);
+    return p.n >= (co ? minCo : Math.max(4, minCo * 2)) || p.str >= (co ? 1 : 2) || p.buys >= (co ? 1 : 2) ||
+      p.newHomes >= (co ? 2 : 3) || p.landBuys >= (co ? 1 : 2) || p.land >= (co ? 2 : 6) || (p.builder && p.lots >= 2);
   });
-  list.forEach(function (p) { p.score = Math.min(p.n, 60) / 3 + p.str * 2 + Math.min(p.buys, 20) * 1.5 + (isCompany_(p.name) ? 2 : 0); });
+  list.forEach(function (p) {
+    p.score = Math.min(p.n, 60) / 3 + p.str * 2 + Math.min(p.buys, 20) * 1.5 + (isCompany_(p.name) ? 2 : 0) +
+      Math.min(p.newHomes || 0, 30) * 2 + Math.min(p.landBuys || 0, 20) * 1.5 + Math.min(p.land || 0, 30) / 2 + (p.builder ? 3 : 0);
+  });
   list.sort(function (a, b) { return b.score - a.score || (a.name < b.name ? -1 : 1); });
   st.poolId = writeJsonFile_(st.poolId, 'investor-database.json', list);
   st.size = list.length; st.builtAt = Date.now(); st.building = false; st.cursor = 0;
@@ -250,15 +443,23 @@ function pfLead_(p) {
   var catList = [];
   if (p.n) catList.push(pick(/hold|rental|landlord/i, 'Buy & Hold'));
   if (p.str) catList.push(pick(/short/i, 'Short-Term Rental'));
-  if (p.buys && p.n < 3 && !p.str) catList.push(pick(/flip/i, 'Fix & Flip'));
+  if (p.buys && p.n < 3 && !p.str && !p.newHomes && !p.builder) catList.push(pick(/flip/i, 'Fix & Flip'));
+  if (p.builder || p.newHomes) catList.push(pick(/builder|construction/i, 'Builder'));
+  if (p.land || p.landBuys) catList.push(pick(/develop|land/i, 'Developer'));
   var why = [];
   if (p.n) why.push('Rental portfolio: owns ' + p.n + ' residential properties (' + cities.filter(function (c) { return p.cities[c]; }).map(function (c) { return c + ' ' + p.cities[c]; }).join(', ') + ')');
   if (p.buys) why.push('Bought ' + p.buys + ' propert' + (p.buys === 1 ? 'y' : 'ies') + ' in the last 2 years' + (p.last ? ' (latest ' + fmtDate_(asDate_(p.last) || new Date(p.last), 'MMM yyyy') + ')' : ''));
+  var byCity = function (o) { return Object.keys(o).filter(function (c) { return o[c]; }).sort(function (a, b) { return o[b] - o[a]; }).map(function (c) { return c + ' ' + o[c]; }).join(', '); };
+  if (p.newHomes) why.push('New-construction builder: ' + p.newHomes + ' new-home permit' + (p.newHomes === 1 ? '' : 's') + ' in the last 2 years' + (byCity(p.buildCities || {}) ? ' (' + byCity(p.buildCities) + ')' : ''));
+  else if (p.builder && p.lots) why.push('Builder / developer holding ' + p.lots + ' lots (' + byCity(p.buildCities || {}) + ')');
+  if (p.landBuys) why.push('Land buyer: bought ' + p.landBuys + ' vacant lot' + (p.landBuys === 1 ? '' : 's') + ' / land parcel' + (p.landBuys === 1 ? '' : 's') + ' in the last 2 years' + (p.last ? ' (latest ' + fmtDate_(asDate_(p.last) || new Date(p.last), 'MMM yyyy') + ')' : ''));
+  if (p.land) why.push('Owns ' + p.land + ' vacant lot' + (p.land === 1 ? '' : 's') + ' / land parcel' + (p.land === 1 ? '' : 's') + ' (' + byCity(p.landCities || {}) + ')');
   if (p.str) why.push(p.str + ' short-term rental' + (p.str === 1 ? '' : 's') + (p.ex.length ? ' (' + p.ex.join('; ') + ')' : ''));
   var avg = Math.round(p.avgv || 0);
   return {
     firstName: first, lastName: last, company: company, email: '', phone: '', mailingAddress: p.mailing || '',
-    categories: catList.join(', '), markets: cities.join(', '), propertyTypes: 'Single Family, Multi-Family (2-4)',
+    categories: catList.join(', '), markets: cities.join(', '),
+    propertyTypes: (p.land || p.landBuys || p.newHomes || p.builder) ? (p.n || p.newHomes || p.builder ? 'Land, Single Family' : 'Land') : 'Single Family, Multi-Family (2-4)',
     minPrice: avg ? Math.max(25000, Math.floor(avg * 0.4 / 5000) * 5000) : '', maxPrice: avg ? Math.ceil(avg * 1.3 / 5000) * 5000 : '',
     criteria: why.join('. ') + '.', purchases: '', purchaseCount: '',
     lastPurchaseAddress: p.addr || '', recordRef: ['pf:' + p.key, p.apn ? 'apn:' + p.apn : ''].filter(String).join(' | '),
@@ -389,7 +590,16 @@ function skipCreditsOffUpdate_() {
   props.setProperty('ST_CREDITS_OFF', new Date().toISOString());
 }
 
+/** One-time: rebuild the database with land buyers and builders. */
+function portfolioLandUpdate_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('PF_LAND_1')) return;
+  var st = pfState_(); st.builtAt = 0; pfSave_(st);
+  props.setProperty('PF_LAND_1', new Date().toISOString());
+}
+
 function portfolioDefaultsUpdate3_() {
+  portfolioLandUpdate_();
   skipCreditsOffUpdate_();
   var props = PropertiesService.getScriptProperties();
   if (props.getProperty('PF_DEFAULTS_3')) return;

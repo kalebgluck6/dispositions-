@@ -827,7 +827,7 @@ const SRC_HELP = {
   cash: 'Investors who recently bought with cash in your area. Export recent cash sales from PropStream, BatchLeads, PropertyRadar, DealMachine or your county records into a Google Sheet. Each day the system groups the sales by owner and builds their buy box from what they bought. Owners without an email are held until you add one (skip trace).',
   dealmachine: 'Active investors found in recorded sales across all your areas: properties that sold in the last few days where the buyer paid cash (no mortgage) or used a hard-money lender and doesn\'t live there, plus builders buying residential land and lots. DealMachine also supplies the owner\'s phone and email. Each run only pulls new sales, so credits stay low.',
   watch: '',
-  portfolio: 'Every serious landlord and short-term rental operator in your markets, from free public property records: owners of 3+ rental properties in Norfolk, Virginia Beach, Portsmouth, Suffolk, Newport News, Isle of Wight, Williamsburg, James City, Gloucester, York, Richmond and northeast NC, plus Virginia Beach short-term rental license holders. Government, banks, nonprofits, HOAs, timeshares and home builders are left out. Each run adds the next batch, best investors first, and skips anyone already in your list. The database refreshes weekly to pick up new owners.',
+  portfolio: 'Serious investors in your markets from free public property records: landlords (2+ rentals), recent buyers, Virginia Beach short-term rental operators, new-construction builders (new-home permits in Norfolk and Virginia Beach, builder-owned lots across Hampton Roads including Suffolk) and land buyers / land holders across Hampton Roads and Elizabeth City, Camden, Moyock, Perquimans and Chowan. Builders are tagged Builder and land buyers Developer. Government, banks, nonprofits, HOAs and timeshares are left out. Each run adds the next batch, best investors first, and skips anyone already in your list. The database refreshes weekly to pick up new owners.',
   county: 'Free public records from the City of Norfolk: every recorded property sale with the buyer, date and price, updated daily. Each investor purchase is logged in the "Purchase Ledger" sheet. A buyer is only added once they reach the "serious investors only" rule in the Public Records card (default: 2+ purchases in 90 days). They usually have no email, so skip trace them before approving.',
   gmail: 'People who email you asking to get on your list ("add me to your buyers list", "send me deals", "cash buyer"…). Their name, phone, markets, price range and strategy are read from the email.'
 };
@@ -922,7 +922,7 @@ VIEWS.intake = {
     }
     {
       const pf = st.portfolio || {};
-      h += '<div style="margin-bottom:18px">' + srcCard('portfolio', 'Investor Database: Landlords & Short-Term Rental Operators (Free)',
+      h += '<div style="margin-bottom:18px">' + srcCard('portfolio', 'Investor Database: Landlords, Builders, Land Buyers & Short-Term Rental Operators (Free)',
         '<div class="grid g4">' +
           '<div class="field"><label>Investors in database</label><div style="padding:9px 0;font-size:20px">' + (pf.size || 0).toLocaleString() + (pf.building ? ' <span class="small muted">building…</span>' : '') + '</div></div>' +
           '<div class="field"><label>Not added yet</label><div style="padding:9px 0;font-size:20px">' + (pf.remaining || 0).toLocaleString() + '</div></div>' +

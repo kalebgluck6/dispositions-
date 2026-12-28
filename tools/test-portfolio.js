@@ -23,9 +23,27 @@ const hr = {
 };
 const calls = [];
 const buyers = { norfolk: [], york: [] };
+const land = { hr: {}, builders: [], vbOwners: {}, vbPermits: [], vbLandSales: [], nfkPermits: [], nfkLandBuys: [], nc: [] };
 M.fetchHandler = (url) => {
   calls.push(url);
   const u = new URL(url), p = {}; u.searchParams.forEach((v, k) => p[k] = v);
+  if (url.includes('geo.hrsd.com') && p.groupByFieldsForStatistics && /IMPVALUE = 0/.test(p.where)) {
+    const fips = (p.where.match(/FIPS='(\d+)'/) || [])[1];
+    return { code: 200, body: { features: (land.hr[fips] || []).map(r => ({ attributes: { OWNERNME1: r[0], MLADDRESS: '9 LOT RD', MLCITY: 'SUFFOLK', MLSTATE: 'VA', MLZIP5: '23434', N: r[1], APN: 'L1', ADDR: '0050 LOT RD' } })) } };
+  }
+  if (url.includes('geo.hrsd.com') && p.groupByFieldsForStatistics && /LIKE/.test(p.where)) {
+    return { code: 200, body: { features: land.builders.map(r => ({ attributes: { OWNERNME1: r[0], MLADDRESS: '1 BUILD WAY', MLCITY: 'CHESAPEAKE', MLSTATE: 'VA', MLZIP5: '23320', FIPS: r[2], N: r[1], APN: 'B1', ADDR: '0007 NEW HOME LN' } })) } };
+  }
+  if (url.includes('geo.hrsd.com') && /PARCELID IN/.test(p.where || '')) {
+    return { code: 200, body: { features: Object.keys(land.vbOwners).filter(id => p.where.includes("'" + id + "'")).map(id => ({ attributes: { PARCELID: id, OWNERNME1: land.vbOwners[id], MLADDRESS: '5 OCEAN AVE', MLCITY: 'VIRGINIA BEACH', MLSTATE: 'VA', MLZIP5: '23451' } })) } };
+  }
+  if (url.includes('Building_Permits_Applications')) return { code: 200, body: { features: decodeURIComponent(url).includes('OBJECTID > 0') ? land.vbPermits.map((g, i) => ({ attributes: { OBJECTID: i + 1, GPIN: g, StreetAddress: (100 + i) + ' NEW LN', ApplicationDate: '2026/06/0' + (i % 9 + 1) } })) : [] } };
+  if (url.includes('Property_Sales_')) return { code: 200, body: { features: decodeURIComponent(url).includes('OBJECTID > 0') ? land.vbLandSales.map((g, i) => ({ attributes: { OBJECTID: i + 1, GPIN: g, Street_Address: (300 + i) + ' Field Rd', Sales_Date: Date.parse('2026-05-01') } })) : [] } };
+  if (url.includes('data.norfolk.gov/resource/fahm-yuh4')) return { code: 200, body: land.nfkPermits.map(x => ({ gpin: x[0], address: x[1], application_date: '2026-04-01T00:00:00.000' })) };
+  if (url.includes('data.norfolk.gov/resource/') && decodeURIComponent(url).includes('gpin in')) return { code: 200, body: land.nfkPermits.filter(x => decodeURIComponent(url).includes("'" + x[0] + "'")).map(x => ({ gpin: x[0], owner: x[2] })) };
+  if (url.includes('data.norfolk.gov/resource/') && decodeURIComponent(url).includes("'Vacant Land'")) return { code: 200, body: decodeURIComponent(url).includes('transfer_date >=') ? land.nfkLandBuys : [] };
+  if (url.includes('nconemap.gov') && p.groupByFieldsForStatistics && /improvval = 0/.test(p.where)) return { code: 200, body: { features: land.nc.map(r => ({ attributes: { ownname: r[0], mailadd: 'PO BOX 1', mcity: 'MOYOCK', mstate: 'NC', mzip: '27958', stcntyfips: '37053', n: r[1], addr: '00120 FARM LN', apn: 'P9' } })) } };
+  if (url.includes('yorkcounty.gov') && p.groupByFieldsForStatistics && /VACANT/.test(p.where)) return { code: 200, body: { features: [] } };
   if (url.includes('geo.hrsd.com') && p.groupByFieldsForStatistics) {
     const fips = (p.where.match(/FIPS='(\d+)'/) || [])[1];
     assert(/HAVING|having/.test(url) || p.having, 'server-side owner counts');
@@ -58,12 +76,12 @@ step('first run builds the database and adds the best investors first', () => {
   assert.strictEqual(r.status, 'ok', JSON.stringify(r));
   const st = g.getIntakeStatus().portfolio;
   // Tidewater (12+5+4), Baro 25, RVA 9, Albemarle 6, Sandbridge 2 STRs, Smith Jane 7 (individual ≥ 6), Suffolk Holdings 3
-  assert.strictEqual(st.size, 7, JSON.stringify(st));
+  assert.strictEqual(st.size, 8, JSON.stringify(st));   // includes NVR Inc: builders are kept now, tagged Builder
   assert.strictEqual(pending().length, 3, 'batch size respected');
   const names = pending().map(nm);
   assert(names.includes('Baro, LLC') || names.includes('Baro LLC'), names.join(' | '));
   assert(names.some(n => /Tidewater Rentals/.test(n)), names.join(' | '));
-  assert.strictEqual(st.remaining, 4);
+  assert.strictEqual(st.remaining, 5);
 });
 
 step('buy box, markets and notes come from the records; non-investors never appear', () => {
@@ -82,7 +100,9 @@ step('next runs add the next batch; nobody is added twice; existing buyers skipp
   g.runBuyerIntake();
   const all = pending().map(nm);
   assert.strictEqual(new Set(all).size, all.length, 'no duplicates');
-  assert.strictEqual(all.length, 6, all.join(' | '));
+  assert.strictEqual(all.length, 7, all.join(' | '));
+  const nvr = pending().find(i => /Nvr/i.test(i.company));
+  assert(nvr && /Builder/.test(nvr.categories), 'home builders are included and tagged Builder');
   assert(!all.some(n => /Albemarle/.test(n)), 'already in the Investors sheet');
   const sb = pending().find(i => /Sandbridge/.test(i.company));
   assert(/2 short-term rentals/.test(sb.criteria) && /Short-Term Rental/.test(sb.categories), sb.criteria);
@@ -91,7 +111,7 @@ step('next runs add the next batch; nobody is added twice; existing buyers skipp
   const js = pending().find(i => i.lastName === 'Smith' && i.firstName === 'Jane');
   assert(js, 'individual landlord with 7 properties included');
   assert(!pending().some(i => i.lastName === 'Smith' && i.firstName === 'John'), 'individual with 4 properties left out');
-  ['Virginia Beach', 'Nvr', 'Hoa', 'Audubon', 'Housing', 'Tower Apartments', 'Doe'].forEach(x => assert(!all.some(n => n.toLowerCase().includes(x.toLowerCase())), x));
+  ['Virginia Beach', 'Hoa', 'Audubon', 'Housing', 'Tower Apartments', 'Doe'].forEach(x => assert(!all.some(n => n.toLowerCase().includes(x.toLowerCase())), x));
   assert.strictEqual(g.getIntakeStatus().portfolio.remaining, 0);
   assert.strictEqual(g.runBuyerIntake().results.portfolio.added, 0, 'pool used up');
 });
@@ -180,6 +200,39 @@ step('buyers added before this update get an address and are queued to be skip t
   assert(!after.skipTraced);
   const bd = g.getIntakeStatus().skipTrace.breakdown;
   assert(bd.total > 0 && bd.notYet > 0, JSON.stringify(bd));
+});
+
+step('land buyers and new-construction builders: permits, land purchases, vacant lots, builder names', () => {
+  land.nfkPermits = [['1438305985', '101 NEW ST', 'The Arever Group Inc'], ['1436592687', '103 NEW ST', 'The Arever Group Inc'], ['1447779939', '9 ONE ST', 'Smith Homebuyer']];
+  land.vbPermits = ['24051184450000', '24051184460000', '24051184470000'];
+  land.vbOwners = { '24051184450000': 'JADEN WAY LLC', '24051184460000': 'JADEN WAY LLC', '24051184470000': 'JADEN WAY LLC', '15000000000000': 'COASTAL LAND HOLDINGS LLC' };
+  land.vbLandSales = ['15000000000000'];
+  land.nfkLandBuys = [{ owner: 'Lot Hunters Llc', n: '2', last: '2026-09-10T00:00:00.000', addr: '50 Field ST|23503' }];
+  land.hr = { '093': [['CYPRESS CREEK LLC', 7], ['GWALTNEY MARY', 3]] };
+  land.builders = [['VOYAGE HOMES LLC', 12, '800'], ['TELE RENTALS LLC', 4, '800']];
+  land.nc = [['MOYOCK DEVELOPMENT GROUP LLC', 9]];
+  const st = JSON.parse(g.PropertiesService.getScriptProperties().getProperty('PF_STATE')); st.builtAt = 0;
+  g.PropertiesService.getScriptProperties().setProperty('PF_STATE', JSON.stringify(st));
+  g.saveSettings({ INTAKE_PORTFOLIO_ON: 'TRUE', INTAKE_PORTFOLIO_PER_RUN: '100' });
+  g.runBuyerIntake();
+  const find = re => pending().find(i => re.test(i.company || (i.firstName + ' ' + i.lastName)));
+  const ar = find(/Arever/);
+  assert(ar && /Builder/.test(ar.categories) && /2 new-home permits/.test(ar.criteria) && /Land/.test(ar.propertyTypes), JSON.stringify(ar && [ar.categories, ar.criteria]));
+  const jw = find(/Jaden Way/);
+  assert(jw && /3 new-home permits/.test(jw.criteria) && jw.mailingAddress === '5 Ocean Ave, Virginia Beach, VA 23451' && /apn:51810:/.test(jw.recordRef), JSON.stringify(jw));
+  const cl = find(/Coastal Land Holdings/);
+  assert(cl && /Land buyer: bought 1 vacant lot/.test(cl.criteria) && /Developer/.test(cl.categories) && cl.propertyTypes === 'Land', JSON.stringify(cl && [cl.criteria, cl.categories, cl.propertyTypes]));
+  const lh = find(/Lot Hunters/);
+  assert(lh && /bought 2 vacant lots/.test(lh.criteria) && lh.lastPurchaseAddress === '50 Field St, Norfolk, VA 23503', JSON.stringify(lh));
+  const cc = find(/Cypress Creek/);
+  assert(cc && /Owns 7 vacant lots/.test(cc.criteria) && /Isle of Wight/.test(cc.markets), JSON.stringify(cc));
+  const vh = find(/Voyage Homes/);
+  assert(vh && /Builder/.test(vh.categories) && /holding 12 lots \(Suffolk 12\)/.test(vh.criteria), JSON.stringify(vh && vh.criteria));
+  const md = find(/Moyock Development/);
+  assert(md && /Builder/.test(md.categories) && /Developer/.test(md.categories) && /Currituck/.test(md.markets), JSON.stringify(md && [md.categories, md.markets]));
+  assert(!find(/Smith Homebuyer/), 'one permit by a person: a homeowner building their own house, not a builder');
+  assert(!find(/Gwaltney/), 'a family holding 3 lots is not a land investor');
+  assert(!find(/Tele Rentals/), 'non-builder name in the builder search is ignored');
 });
 
 console.log('\n' + passed + ' passed' + (process.exitCode ? ', SOME FAILED' : '') + '\n');
