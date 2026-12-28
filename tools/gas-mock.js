@@ -106,6 +106,7 @@
     getDataRange() { return makeRange(this, 1, 1, Math.max(this.getLastRow(), 1), Math.max(this.getLastColumn(), 1)); },
     setFrozenRows() { return this; },
     deleteRow(n) { this.data.splice(n - 1, 1); return this; },
+    deleteRows(n, k) { this.data.splice(n - 1, k); return this; },
     autoResizeColumns() { return this; }
   };
 
@@ -217,10 +218,11 @@
       return MOCK.inbox.filter(m => !m._threaded).map(m => ({
         getMessages: () => [{
           getId: () => m.id, getFrom: () => m.from, getSubject: () => m.subject,
-          getPlainBody: () => m.body, getDate: () => m.date || new Date()
+          getPlainBody: () => m.body, getDate: () => m.date || new Date(), getRawContent: () => m.raw || ''
         }]
       })).filter((th) => {
         const m = th.getMessages()[0];
+        if (/mailer-daemon/i.test(q)) return /mailer-daemon|postmaster/i.test(m.getFrom());
         if (/subject:unsubscribe/i.test(q)) return /unsubscribe/i.test(m.getSubject());
         const ids = (q.match(/subject:"([^"]+)"/g) || []).map(s => s.slice(9, -1));
         if (ids.length) return ids.some(x => m.getSubject().indexOf(x) > -1);

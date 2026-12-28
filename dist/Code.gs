@@ -27,7 +27,8 @@ var SHEET = {
   INTAKE: 'Buyer Intake Log',
   OFFERS: 'Offers',
   FOLLOWUPS: 'Follow-Ups',
-  LEDGER: 'Purchase Ledger'
+  LEDGER: 'Purchase Ledger',
+  REMOVED: 'Removed Investors'
 };
 
 var INVESTOR_MAP = {
@@ -79,7 +80,9 @@ var INVESTOR_MAP = {
   skipTraced: 'Skip Traced On',
   skipTraceResult: 'Skip Trace Result',
   webSearched: 'Web Searched On',
-  recordRef: 'Record Ref'
+  recordRef: 'Record Ref',
+  badEmails: 'Bounced Emails',
+  bounceCount: 'Bounce Count'
 };
 
 var DEAL_MAP = {
@@ -285,6 +288,11 @@ var LEDGER_MAP = {
   added: 'Logged'
 };
 SCHEMAS[SHEET.LEDGER] = LEDGER_MAP;
+var REMOVED_MAP = {
+  removedOn: 'Removed On', reason: 'Reason', investorId: 'Investor ID', name: 'Name', company: 'Company', email: 'Email',
+  badEmails: 'Bounced Emails', phone: 'Phone', mailingAddress: 'Mailing Address', ownerKey: 'Owner Key', recordRef: 'Record Ref', source: 'Source'
+};
+SCHEMAS[SHEET.REMOVED] = REMOVED_MAP;
 
 /** Columns that must be stored as plain text (zip codes, phones, IDs, dates-as-text). */
 var TEXT_COLUMNS = {};
@@ -297,6 +305,7 @@ TEXT_COLUMNS[SHEET.INTAKE] = ['Intake ID', 'Investor ID', 'Reference', 'Phone'];
 TEXT_COLUMNS[SHEET.OFFERS] = ['Offer ID', 'Deal ID', 'Investor ID', 'Proposed Closing Date', 'Response ID'];
 TEXT_COLUMNS[SHEET.FOLLOWUPS] = ['Follow-Up ID', 'Rule Key', 'Deal ID', 'Investor ID'];
 TEXT_COLUMNS[SHEET.LEDGER] = ['Ledger ID', 'Owner Key', 'Reference'];
+TEXT_COLUMNS[SHEET.REMOVED] = ['Investor ID', 'Phone', 'Owner Key', 'Record Ref'];
 
 var DEAL_STATUSES = ['Available', 'Pending', 'Sold', 'Dead'];
 
@@ -393,6 +402,9 @@ var DEFAULT_SETTINGS = [
   ['SKIPTRACE_ON', 'FALSE', 'Automatically skip trace buyers missing an email with DealMachine or BatchData (uses paid credits). Off by default.'],
   ['SKIPTRACE_MAX_PER_RUN', '250', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
+  ['SCRUB_BOUNCES_ON', 'TRUE', 'After every send, read bounce notices: a buyer whose email failed loses that email and is skip traced for a new one.'],
+  ['SCRUB_MAX_BOUNCES', '3', 'Remove an investor after this many bad emails.'],
+  ['SCRUB_REMOVE_OPTOUTS', 'TRUE', 'Every night, remove investors who unsubscribed or asked to stop getting emails (they stay on the do-not-contact list).'],
   ['INTAKE_AUTO_APPROVE', 'TRUE', 'Approve new buyers automatically as soon as they have an email (from skip tracing, web search, signup or typed in).'],
   ['INTAKE_AUTO_TIER', '', 'Tier given to automatically approved buyers that have none (blank = leave empty).'],
   ['INTAKE_PORTFOLIO_ON', 'TRUE', 'Investor database: add portfolio landlords and short-term rental operators from public records every run.'],
@@ -962,7 +974,7 @@ function cleanInvestorRow_(r) {
 
 function listInvestors() {
   requireRole_('Viewer');
-  return readTable_(SHEET.INVESTORS).rows.map(cleanInvestorRow_);
+  return readTable_(SHEET.INVESTORS).rows.filter(function (r) { return str_(r.status) !== REMOVED_STATUS; }).map(cleanInvestorRow_);
 }
 
 /** Creates or updates an investor. Emails are unique (case-insensitive). */
@@ -974,6 +986,10 @@ function saveInvestor(inv) {
       throw new Error(data.email ? 'Enter a valid email address.' : 'An email address is required (only buyers pending review may be saved without one).');
     }
     if (!data.firstName && !data.lastName && !data.company) throw new Error('Enter a name or company.');
+    if (data.email) {
+      var why = suppressionList_().emails[data.email];
+      if (why) throw new Error(data.email + ' is on the do-not-contact list (' + why + '). It can\'t be added again.');
+    }
     var table = readTable_(SHEET.INVESTORS);
     var dup = data.email && table.rows.filter(function (r) {
       return String(r.email).toLowerCase() === data.email && r.id !== inv.id;
@@ -1065,7 +1081,8 @@ function reviewBuyers(ids, status, tier) {
   requireRole_('Rep');
   if (['Active', 'Inactive', PENDING_REVIEW].indexOf(status) === -1) throw new Error('Unknown status.');
   var lock = LockService.getScriptLock(), locked = false;
-  try { locked = lock.tryLock(8000); } catch (e) { locked = false; }
+  try { locked = lock.tryLock(8000) || lock.tryLock(20000); } catch (e) { locked = false; }
+  if (!locked) throw new Error('The app is busy saving the latest buyer search. Please try again in a minute.');
   try {
     var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
     var col = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };
@@ -1256,6 +1273,7 @@ function runImport(urlOrId, tabName, mapping, options) {
     var result = { added: 0, updated: 0, skipped: 0, invalid: [], duplicatesInFile: 0 };
     var toAppend = [];
     var seen = {};
+    var supp = suppressionList_();
     var get = function (row, f) { return mapping[f] === undefined || mapping[f] === null || mapping[f] === '' ? '' : str_(row[Number(mapping[f])]); };
 
     rows.forEach(function (row, i) {
@@ -1267,6 +1285,7 @@ function runImport(urlOrId, tabName, mapping, options) {
         return;
       }
       if (seen[email]) { result.duplicatesInFile++; return; }
+      if (supp.emails[email]) { result.skipped++; return; }   // on the do-not-contact list (unsubscribed / bounced)
       seen[email] = true;
 
       var first = get(row, 'firstName'), last = get(row, 'lastName');
@@ -2753,10 +2772,12 @@ function passReasonOf_(text) {
   return 'Other';
 }
 
+var OPT_OUT_RE = /\b(unsubscribe|remove me|take me off|remove (me|my email|my name)? ?from (your|the) (list|mailing|emails?)|stop (emailing|sending|contacting|texting)( me)?|opt (me )?out|do not (email|contact|send)|don'?t (email|contact|send) me|no more emails|not interested in (receiving|getting) (these|your|emails))\b/i;
+
 function classifyReply_(subject, body) {
   var s = String(subject || '').replace(/^(re|fw|fwd)\s*:\s*/ig, '').trim();
   var b = String(body || '').toLowerCase();
-  if (/^unsubscribe\b/i.test(s) || /^\s*(unsubscribe|remove me|stop)\b/.test(b)) return 'Unsubscribe';
+  if (/^unsubscribe\b/i.test(s) || /^\s*(unsubscribe|remove me|stop)\b/.test(b) || OPT_OUT_RE.test(b.slice(0, 400))) return 'Unsubscribe';
   if (/^offer\b/i.test(s)) return 'Offer';
   if (/^pass\b/i.test(s)) return 'Not Interested';
   if (/^interested\b/i.test(s)) return 'Interested';
@@ -2861,7 +2882,9 @@ function scanInboxForResponses() {
     });
     Object.keys(touchedDeals).forEach(recountDeal_);
     setSetting_('LAST_INBOX_SCAN', new Date().toISOString());
-    return { found: newRows.length, unsubscribed: optOuts.length, offers: offersCreated, scannedAt: new Date().toISOString() };
+    var bounces = { bounced: 0 };
+    try { bounces = scrubBounces_(); } catch (e) { bounces = { bounced: 0, error: String(e.message || e) }; }
+    return { found: newRows.length, unsubscribed: optOuts.length, offers: offersCreated, bounced: bounces.bounced || 0, removed: bounces.removed || 0, scannedAt: new Date().toISOString() };
   });
 }
 
@@ -2991,7 +3014,7 @@ function setup() {
   ensureSettings_();
   ledgerMinBuysUpdate_();
   portfolioDefaultsUpdate_();
-  [SHEET.INVESTORS, SHEET.DEALS, SHEET.JOBS, SHEET.LOG, SHEET.RESPONSES, SHEET.INTAKE, SHEET.OFFERS, SHEET.FOLLOWUPS, SHEET.LEDGER].forEach(function (n) { getSheet_(n); });
+  [SHEET.INVESTORS, SHEET.DEALS, SHEET.JOBS, SHEET.LOG, SHEET.RESPONSES, SHEET.INTAKE, SHEET.OFFERS, SHEET.FOLLOWUPS, SHEET.LEDGER, SHEET.REMOVED].forEach(function (n) { getSheet_(n); });
   var book = ss_();
   var blank = book.getSheetByName('Sheet1');
   if (blank && blank.getLastRow() === 0 && book.getSheets().length > 1) book.deleteSheet(blank);
@@ -3293,6 +3316,7 @@ function runNightly() {
         try { if (autoDistribute_(c.dealId, { mode: 'recovery' }, 'recovery', 'Automatic recovery')) out.recovered++; } catch (e) { /* skip deal */ }
       });
     }
+    try { out.listCleaning = cleanList_(); } catch (e) { out.listCleaning = { error: String(e.message || e) }; }
     setSetting_('LAST_NIGHTLY_RUN', new Date().toISOString());
     return out;
   });
@@ -4077,12 +4101,12 @@ function marketsIn_(text) {
 // ---------- intake context ----------
 
 var INTAKE_CTX_KEYS = ['id', 'email', 'phone', 'company', 'firstName', 'lastName', 'mailingAddress', 'status', 'notes', 'source',
-  'purchases', 'purchaseCount', 'lastPurchase', 'lastPurchaseAddress', 'recordRef'];
+  'purchases', 'purchaseCount', 'lastPurchase', 'lastPurchaseAddress', 'recordRef', 'badEmails'];
 
 function intakeCtx_() {
   // Only the columns intake needs (reading whole big sheets is what made runs slow).
   var table = readCols_(SHEET.INVESTORS, INTAKE_CTX_KEYS);
-  var ctx = { byEmail: {}, byKey: {}, refs: {}, pfKeys: {}, logs: [], adds: [], updates: {}, cur: null };
+  var ctx = { byEmail: {}, byKey: {}, refs: {}, pfKeys: {}, logs: [], adds: [], updates: {}, cur: null, supp: suppressionList_() };
   table.rows.forEach(function (r) {
     if (str_(r.email)) ctx.byEmail[lc_(r.email)] = r;
     var k = ownerKey_(r);
@@ -4114,6 +4138,12 @@ function addLead_(ctx, sourceLabel, lead, ref, details) {
     email: email, phone: str_(lead.phone), result: '', investorId: '', details: str_(details).slice(0, 500), ref: ref || ''
   };
   var key = ownerKey_(lead);
+  // the do-not-contact list: unsubscribed / bounced emails, and investors removed from public-records sources
+  if ((email && ctx.supp && ctx.supp.emails[email]) || (!email && key && ctx.supp && ctx.supp.keys[key])) {
+    log.result = 'Skipped — on the do-not-contact list (' + (ctx.supp.emails[email] || ctx.supp.keys[key]) + ')';
+    ctx.logs.push(log); cur.skipped++;
+    return 'skipped';
+  }
   if (!email && !key) {
     log.result = 'Skipped — no email or mailing address';
     ctx.logs.push(log); cur.skipped++;
@@ -4130,7 +4160,7 @@ function addLead_(ctx, sourceLabel, lead, ref, details) {
       f.purchases = lead.purchases; f.purchaseCount = lead.purchaseCount; f.lastPurchase = lead.lastPurchase;
       if (lead.lastPurchaseAddress) f.lastPurchaseAddress = lead.lastPurchaseAddress;
     }
-    if (email && !str_(existing.email)) f.email = email;
+    if (email && !str_(existing.email) && list_(existing.badEmails).indexOf(email) === -1) f.email = email;
     if (str_(lead.phone) && !str_(existing.phone)) f.phone = str_(lead.phone);
     if (Object.keys(f).length) {
       f.updated = new Date();
@@ -6053,7 +6083,7 @@ function portfolioLeads_(ctx, howMany) {
   for (var i = 0; i < pool.length && added < perRun; i++) {
     if (runTimeLeft_() < 90000) { stoppedForTime = true; break; }   // leave time to save; the rest come next pull
     var p = pool[i], ref = 'PF:' + p.key;
-    if (ctx.refs[ref] || ctx.pfKeys[p.key]) continue;
+    if (ctx.refs[ref] || ctx.pfKeys[p.key] || (ctx.supp && ctx.supp.pf[p.key])) continue;   // already in your list, or removed earlier
     var lead = pfLead_(p);
     var k = ownerKey_(lead);
     if ((k && ctx.byKey[k]) || ctx.byKey['co|' + p.key]) { ctx.refs[ref] = true; skipped++; continue; }   // already in your list
@@ -6644,6 +6674,203 @@ function previewDealMachine() {
 }
 
 
+// ================= Scrub.gs =================
+/**
+ * List cleaning.
+ *
+ *  1. Bounces: after every send, Gmail's "Delivery Status Notification (Failure)" messages are read
+ *     (every inbox scan, and nightly). For a permanent failure (address not found, unknown user,
+ *     domain doesn't exist) the bad email is removed from the buyer and remembered, and the buyer
+ *     goes back to skip tracing / web search for a different email (auto-approve re-activates them
+ *     when one is found). After SCRUB_MAX_BOUNCES bad emails the investor is removed.
+ *  2. Opt-outs: every night, investors who unsubscribed or asked to be removed are removed.
+ *
+ * "Removed" means the row leaves the Investors sheet and a record goes to the Removed Investors
+ * sheet, which works as a do-not-contact list: no source, import or pull ever re-adds them, and
+ * they are never emailed again. Rows are only deleted while holding the spreadsheet lock and when
+ * no skip trace is running (those write by row number); otherwise they are hidden as "Removed"
+ * and deleted on the next safe pass.
+ */
+
+var REMOVED_STATUS = 'Removed';
+var HARD_BOUNCE_RE = /(address not found|user unknown|unknown user|no such user|does not exist|doesn'?t exist|recipient address rejected|mailbox unavailable|invalid recipient|recipient not found|account (has been )?disabled|domain (name )?not found|couldn'?t be found|dns error|unrouteable|undeliverable address|\b5\.1\.[0-3]\b|\b5\.4\.[14]\b|\b550[ -]5\.1|\b553\b)/i;
+var SOFT_BOUNCE_RE = /(mailbox (is )?full|over quota|quota exceeded|temporar|try again later|\b4\.\d\.\d\b|deferred|rate limit)/i;
+
+/** The do-not-contact list: { emails: {email: reason}, keys: {ownerKey: reason}, pf: {pfKey: reason} }. */
+function suppressionList_() {
+  var out = { emails: {}, keys: {}, pf: {} };
+  readCols_(SHEET.REMOVED, ['email', 'badEmails', 'ownerKey', 'recordRef', 'reason']).rows.forEach(function (r) {
+    var why = str_(r.reason) || 'removed';
+    [r.email].concat(list_(r.badEmails)).forEach(function (e) { e = lc_(e); if (isEmail_(e)) out.emails[e] = why; });
+    if (str_(r.ownerKey)) out.keys[str_(r.ownerKey)] = why;
+    var m = str_(r.recordRef).match(/pf:([^\s|]+)/);
+    if (m) out.pf[m[1]] = why;
+  });
+  return out;
+}
+
+/** Records investors on the do-not-contact list (Removed Investors sheet). */
+function suppress_(rows, reason) {
+  if (!rows.length) return;
+  appendObjects_(SHEET.REMOVED, rows.map(function (inv) {
+    return {
+      removedOn: new Date(), reason: reason(inv), investorId: inv.id, name: investorName_(inv), company: str_(inv.company),
+      email: lc_(inv.email), badEmails: str_(inv.badEmails), phone: str_(inv.phone), mailingAddress: str_(inv.mailingAddress),
+      ownerKey: ownerKey_(inv) || '', recordRef: str_(inv.recordRef), source: str_(inv.source)
+    };
+  }));
+}
+
+function contactsRunning_() {
+  var started = Number(PropertiesService.getScriptProperties().getProperty('CONTACTS_RUNNING') || 0);
+  return started && Date.now() - started < 7 * 60000;
+}
+
+/** Deletes rows marked Removed, bottom-up, when it is safe. Caller holds the lock. */
+function purgeRemoved_() {
+  if (contactsRunning_()) return 0;   // skip tracing writes by row number: wait for it to finish
+  var t = readCols_(SHEET.INVESTORS, ['id', 'status']);
+  var rows = t.rows.filter(function (r) { return str_(r.status) === REMOVED_STATUS; }).map(function (r) { return r._row; }).sort(function (a, b) { return b - a; });
+  // delete contiguous blocks in one call each
+  var i = 0, n = 0;
+  while (i < rows.length) {
+    var end = rows[i], start = end;
+    while (i + 1 < rows.length && rows[i + 1] === start - 1) { i++; start = rows[i]; }
+    t.sheet.deleteRows(start, end - start + 1);
+    n += end - start + 1;
+    i++;
+  }
+  return n;
+}
+
+/** Marks investors Removed (hidden right away, deleted by purgeRemoved_) and puts them on the do-not-contact list. */
+function removeInvestors_(invs, reason) {
+  if (!invs.length) return 0;
+  suppress_(invs, reason);
+  writeFields_(SHEET.INVESTORS, invs.map(function (inv) {
+    return { row: inv._row, fields: { status: REMOVED_STATUS, optOut: true, updated: new Date(), notes: (str_(inv.notes) + ' [Removed ' + fmtDate_(new Date()) + ': ' + reason(inv) + ']').trim().slice(0, 1500) } };
+  }));
+  return invs.length;
+}
+
+/** Failed recipients in recent bounce messages that were not handled yet: [{ email, messageId, reason }]. */
+function readBounces_() {
+  var s = getSettings_();
+  var days = Math.max(1, parseInt(s.RESPONSE_LOOKBACK_DAYS, 10) || 14);
+  var props = PropertiesService.getScriptProperties();
+  var done = {};
+  try { (JSON.parse(props.getProperty('BOUNCES_DONE') || '[]')).forEach(function (id) { done[id] = true; }); } catch (e) { done = {}; }
+  var threads = GmailApp.search('newer_than:' + days + 'd from:(mailer-daemon OR postmaster) (subject:"delivery status notification" OR subject:undeliverable OR subject:"returned mail" OR subject:"failure notice" OR subject:"delivery failure")', 0, 200);
+  var out = [];
+  threads.forEach(function (th) {
+    th.getMessages().forEach(function (m) {
+      var id = m.getId();
+      if (done[id]) return;
+      if (!/mailer-daemon|postmaster/i.test(m.getFrom())) return;
+      var raw = '';
+      try { raw = m.getRawContent ? m.getRawContent() : ''; } catch (e) { raw = ''; }
+      var text = (raw || '') + '\n' + m.getPlainBody();
+      var emails = [];
+      (text.match(/X-Failed-Recipients:\s*([^\r\n]+)/ig) || []).forEach(function (h) { h.replace(/^X-Failed-Recipients:\s*/i, '').split(/[,\s]+/).forEach(function (e) { if (isEmail_(lc_(e))) emails.push(lc_(e)); }); });
+      if (!emails.length) {
+        var m1 = text.match(/(?:wasn'?t delivered to|delivery to the following recipients? failed[^\n]*\n\s*|final-recipient:\s*rfc822;\s*|could not be delivered to:?\s*)<?([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})>?/i);
+        if (m1) emails.push(lc_(m1[1]));
+      }
+      var hard = HARD_BOUNCE_RE.test(text) && !(SOFT_BOUNCE_RE.test(text) && !/\b5\.\d\.\d\b|\b55\d\b/.test(text));
+      done[id] = true;
+      if (!hard) return;
+      var why = (text.match(HARD_BOUNCE_RE) || [''])[0];
+      emails.filter(function (e, i, a) { return a.indexOf(e) === i; }).forEach(function (e) { out.push({ email: e, messageId: id, reason: why }); });
+    });
+  });
+  var ids = Object.keys(done);
+  props.setProperty('BOUNCES_DONE', JSON.stringify(ids.slice(-1500)));
+  return out;
+}
+
+/**
+ * Handles bounced emails: the bad email is cleared and remembered, the buyer goes back to skip
+ * tracing for a new one; after SCRUB_MAX_BOUNCES bad emails the investor is removed.
+ * Caller holds the lock.
+ */
+function scrubBounces_() {
+  var s = getSettings_();
+  var out = { bounced: 0, retrying: 0, removed: 0 };
+  if (!bool_(s.SCRUB_BOUNCES_ON)) return out;
+  var bounces = readBounces_();
+  if (!bounces.length) return out;
+  var max = Math.max(1, parseInt(s.SCRUB_MAX_BOUNCES, 10) || 3);
+  var t = readCols_(SHEET.INVESTORS, ['id', 'email', 'status', 'notes', 'company', 'firstName', 'lastName', 'mailingAddress', 'phone', 'recordRef', 'source', 'badEmails', 'bounceCount']);
+  var byEmail = {};
+  t.rows.forEach(function (r) { if (str_(r.email)) byEmail[lc_(r.email)] = r; });
+  var updates = [], toRemove = [], today = fmtDate_(new Date());
+  bounces.forEach(function (b) {
+    var inv = byEmail[b.email];
+    if (!inv || str_(inv.status) === REMOVED_STATUS) return;
+    delete byEmail[b.email];
+    out.bounced++;
+    var bad = list_(inv.badEmails);
+    if (bad.indexOf(b.email) === -1) bad.push(b.email);
+    var count = (Number(inv.bounceCount) || 0) + 1;
+    inv.badEmails = bad.join(', ');
+    inv.bounceCount = count;
+    if (count >= max) { toRemove.push(inv); return; }
+    out.retrying++;
+    updates.push({ row: inv._row, fields: {
+      email: '', badEmails: inv.badEmails, bounceCount: count, status: PENDING_REVIEW, skipTraced: '', webSearched: '',
+      skipTraceResult: 'Email bounced (' + b.email + ') — looking for a new one', updated: new Date(),
+      notes: (str_(inv.notes) + ' [' + today + ': ' + b.email + ' bounced (' + (b.reason || 'undeliverable') + '); looking for a new email, try ' + count + ' of ' + max + ']').trim().slice(0, 1500)
+    } });
+  });
+  writeFields_(SHEET.INVESTORS, updates);
+  out.removed = removeInvestors_(toRemove, function (inv) { return 'Email bounced ' + (Number(inv.bounceCount) || max) + ' times (' + inv.badEmails + ')'; });
+  if (out.removed) purgeRemoved_();
+  return out;
+}
+
+/** Removes investors who unsubscribed / asked to stop getting emails. Caller holds the lock. */
+function scrubOptOuts_() {
+  if (!bool_(getSettings_().SCRUB_REMOVE_OPTOUTS)) return 0;
+  var t = readCols_(SHEET.INVESTORS, ['id', 'email', 'status', 'optOut', 'notes', 'company', 'firstName', 'lastName', 'mailingAddress', 'phone', 'recordRef', 'source', 'badEmails']);
+  var out = t.rows.filter(function (r) { return bool_(r.optOut) && str_(r.status) !== REMOVED_STATUS; });
+  return removeInvestors_(out, function () { return 'Unsubscribed / asked to stop receiving emails'; });
+}
+
+/** Everything at once (nightly, and the "Clean list now" button). Caller holds the lock. */
+function cleanList_() {
+  var r = scrubBounces_();
+  r.optedOut = scrubOptOuts_();
+  r.deleted = purgeRemoved_();
+  r.at = new Date().toISOString();
+  setSetting_('LAST_SCRUB', JSON.stringify(r));
+  return r;
+}
+
+function scrubStatus_() {
+  var s = getSettings_(), last = {};
+  try { last = JSON.parse(s.LAST_SCRUB || '{}'); } catch (e) { last = {}; }
+  var removed = readCols_(SHEET.REMOVED, ['reason', 'removedOn']).rows;
+  var retrying = readCols_(SHEET.INVESTORS, ['status', 'bounceCount', 'email']).rows.filter(function (r) { return Number(r.bounceCount) > 0 && !str_(r.email) && str_(r.status) !== REMOVED_STATUS; }).length;
+  return {
+    on: bool_(s.SCRUB_BOUNCES_ON), max: parseInt(s.SCRUB_MAX_BOUNCES, 10) || 3, optOuts: bool_(s.SCRUB_REMOVE_OPTOUTS),
+    removedTotal: removed.length, removedBounces: removed.filter(function (r) { return /bounced/i.test(r.reason); }).length,
+    removedOptOuts: removed.filter(function (r) { return /unsubscrib/i.test(r.reason); }).length, retrying: retrying, last: last
+  };
+}
+
+// ---------- client API ----------
+
+function cleanListNow() {
+  requireRole_('Rep');
+  return withLock_(function () { var r = cleanList_(); return { result: r, status: scrubStatus_() }; });
+}
+
+function getScrubStatus() {
+  requireRole_('Viewer');
+  return scrubStatus_();
+}
+
+
 // ================= SkipTrace.gs =================
 /**
  * Automatic skip tracing (BatchData API, v3 Property Skip Trace).
@@ -6710,7 +6937,7 @@ function parseAddress_(s) {
 /** Buyers that still need contact info, new buyers first. */
 /** Columns skip tracing reads (reading only these keeps big sheets fast). */
 var SKIP_KEYS = ['id', 'status', 'email', 'phone', 'optOut', 'tier', 'company', 'firstName', 'lastName', 'mailingAddress', 'lastPurchaseAddress',
-  'purchases', 'markets', 'recordRef', 'notes', 'skipTraced', 'skipTraceResult', 'webSearched'];
+  'purchases', 'markets', 'recordRef', 'notes', 'skipTraced', 'skipTraceResult', 'webSearched', 'badEmails'];
 function skipRows_() { return readCols_(SHEET.INVESTORS, SKIP_KEYS).rows; }
 
 function skipTraceCandidates_(ids) {
@@ -6964,6 +7191,8 @@ function skipTraceRun_(ids) {
       f.skipTraceResult = stale[inv.id] ? 'No match yet (DealMachine still shows the previous owner)' : 'No match';
     } else {
       out.found++;
+      var bad = list_(inv.badEmails);
+      r.emails = r.emails.filter(function (e) { return bad.indexOf(e) === -1; });   // never re-use an email that bounced
       if (r.emails.length) { f.email = r.emails[0]; out.emails++; }
       if (r.phones.length && !str_(inv.phone)) { f.phone = r.phones[0].n; out.phones++; }
       if (r.contact && str_(inv.company) && !str_(inv.firstName) && !str_(inv.lastName)) {
@@ -7454,7 +7683,7 @@ function webTraceRun_(ids) {
     var json = pxFetch_({ query: webQueries_(inv), max_results: 10, country: 'US' });
     pxAddUsed_(1);
     out.searched++;
-    var found = webPickEmail_(json.results, inv);
+    var found = webPickEmail_(json.results, inv).filter(function (x) { return list_(inv.badEmails).indexOf(x.email) === -1; });
     var f = { webSearched: new Date(), updated: new Date() };
     if (found.length) {
       var dup = t.rows.filter(function (r) { return r.id !== inv.id && lc_(r.email) === found[0].email; })[0];

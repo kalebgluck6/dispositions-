@@ -21,7 +21,8 @@ var SHEET = {
   INTAKE: 'Buyer Intake Log',
   OFFERS: 'Offers',
   FOLLOWUPS: 'Follow-Ups',
-  LEDGER: 'Purchase Ledger'
+  LEDGER: 'Purchase Ledger',
+  REMOVED: 'Removed Investors'
 };
 
 var INVESTOR_MAP = {
@@ -73,7 +74,9 @@ var INVESTOR_MAP = {
   skipTraced: 'Skip Traced On',
   skipTraceResult: 'Skip Trace Result',
   webSearched: 'Web Searched On',
-  recordRef: 'Record Ref'
+  recordRef: 'Record Ref',
+  badEmails: 'Bounced Emails',
+  bounceCount: 'Bounce Count'
 };
 
 var DEAL_MAP = {
@@ -279,6 +282,11 @@ var LEDGER_MAP = {
   added: 'Logged'
 };
 SCHEMAS[SHEET.LEDGER] = LEDGER_MAP;
+var REMOVED_MAP = {
+  removedOn: 'Removed On', reason: 'Reason', investorId: 'Investor ID', name: 'Name', company: 'Company', email: 'Email',
+  badEmails: 'Bounced Emails', phone: 'Phone', mailingAddress: 'Mailing Address', ownerKey: 'Owner Key', recordRef: 'Record Ref', source: 'Source'
+};
+SCHEMAS[SHEET.REMOVED] = REMOVED_MAP;
 
 /** Columns that must be stored as plain text (zip codes, phones, IDs, dates-as-text). */
 var TEXT_COLUMNS = {};
@@ -291,6 +299,7 @@ TEXT_COLUMNS[SHEET.INTAKE] = ['Intake ID', 'Investor ID', 'Reference', 'Phone'];
 TEXT_COLUMNS[SHEET.OFFERS] = ['Offer ID', 'Deal ID', 'Investor ID', 'Proposed Closing Date', 'Response ID'];
 TEXT_COLUMNS[SHEET.FOLLOWUPS] = ['Follow-Up ID', 'Rule Key', 'Deal ID', 'Investor ID'];
 TEXT_COLUMNS[SHEET.LEDGER] = ['Ledger ID', 'Owner Key', 'Reference'];
+TEXT_COLUMNS[SHEET.REMOVED] = ['Investor ID', 'Phone', 'Owner Key', 'Record Ref'];
 
 var DEAL_STATUSES = ['Available', 'Pending', 'Sold', 'Dead'];
 
@@ -387,6 +396,9 @@ var DEFAULT_SETTINGS = [
   ['SKIPTRACE_ON', 'FALSE', 'Automatically skip trace buyers missing an email with DealMachine or BatchData (uses paid credits). Off by default.'],
   ['SKIPTRACE_MAX_PER_RUN', '250', 'Most buyers skip traced in one run.'],
   ['SKIPTRACE_MONTHLY_CAP', '500', 'Stop skip tracing after this many paid matches in a month (0 = no limit).'],
+  ['SCRUB_BOUNCES_ON', 'TRUE', 'After every send, read bounce notices: a buyer whose email failed loses that email and is skip traced for a new one.'],
+  ['SCRUB_MAX_BOUNCES', '3', 'Remove an investor after this many bad emails.'],
+  ['SCRUB_REMOVE_OPTOUTS', 'TRUE', 'Every night, remove investors who unsubscribed or asked to stop getting emails (they stay on the do-not-contact list).'],
   ['INTAKE_AUTO_APPROVE', 'TRUE', 'Approve new buyers automatically as soon as they have an email (from skip tracing, web search, signup or typed in).'],
   ['INTAKE_AUTO_TIER', '', 'Tier given to automatically approved buyers that have none (blank = leave empty).'],
   ['INTAKE_PORTFOLIO_ON', 'TRUE', 'Investor database: add portfolio landlords and short-term rental operators from public records every run.'],

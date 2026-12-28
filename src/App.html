@@ -1024,6 +1024,13 @@ function lookupLinks(i) {
     '<a href="#" data-act="contactOpen" data-id="' + esc(i.id) + '">+ Add email</a></div>' +
     (S.contactFor === i.id ? '<div style="display:flex;gap:4px;margin-top:4px"><input id="cEmail" type="email" placeholder="email" style="min-width:150px;padding:5px 8px"><input id="cPhone" type="tel" placeholder="phone" style="width:120px;padding:5px 8px"><button class="btn sm primary" data-act="contactSave" data-id="' + esc(i.id) + '">Save</button></div>' : '');
 }
+function showScrub(st) {
+  const b = $('#scrubStatus'); if (!b || !st) return;
+  const l = st.last || {};
+  b.innerHTML = '<b>' + (st.removedTotal || 0).toLocaleString() + '</b> removed so far (' + (st.removedBounces || 0) + ' for bad emails, ' + (st.removedOptOuts || 0) + ' unsubscribed) · <b>' + (st.retrying || 0) + '</b> looking for a new email after a bounce' +
+    (l.at ? '<div class="muted">Last cleaning ' + esc(ago(l.at)) + ': ' + (l.bounced || 0) + ' bounces, ' + ((l.removed || 0) + (l.optedOut || 0)) + ' removed.</div>' : '');
+}
+
 async function skipTraceCall(el, ids) {
   const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spinner"></span> Skip tracing…';
   try {
@@ -1509,6 +1516,11 @@ VIEWS.settings = {
       '<div class="grid g3">' + f('MATCH_MIN_SCORE', 'Min. match score', 'number') + f('WAVE2_DELAY_HOURS', 'Wave 2 delay (h)', 'number') + f('WAVE3_DELAY_HOURS', 'Wave 3 delay (h)', 'number') +
       f('FU_NORESP_HOURS', 'No-response follow-up (h)', 'number') + f('FU_OFFER_HOURS', 'Offer reminder (h)', 'number') + f('FU_POF_HOURS', 'POF reminder (h)', 'number') +
       f('FU_QUIET_DAYS', 'Buyer quiet alert (days)', 'number') + f('FU_CLOSING_DAYS', 'Closing reminder (days)', 'number') + f('FU_STUCK_DAYS', 'Stuck deal alert (days)', 'number') + f('POF_VALID_DAYS', 'POF valid for (days)', 'number') + '</div></div></div>' +
+      '<div class="card"><div class="hd"><h3>List Cleaning</h3></div><div class="bd stack">' +
+        '<div class="muted small">After every send, bounce notices in this Gmail inbox are read (every 15 minutes with response tracking on, and nightly). A buyer whose email permanently failed loses that email and is skip traced for a new one; the bad email is never used again. After the limit below, the investor is removed. Every night, investors who unsubscribed or asked to stop getting emails are removed. Removed investors move to the <b>Removed Investors</b> sheet, a do-not-contact list: they are never re-added or emailed again.</div>' +
+        '<div class="grid g3">' + f('SCRUB_BOUNCES_ON', 'Handle bounced emails', 'bool') + f('SCRUB_MAX_BOUNCES', 'Remove after this many bad emails', 'number') + f('SCRUB_REMOVE_OPTOUTS', 'Remove unsubscribes nightly', 'bool') + '</div>' +
+        '<div class="small" id="scrubStatus"><span class="spinner"></span></div>' +
+        '<div class="row"><button type="button" class="btn sm" data-act="cleanList">Clean list now</button></div></div></div>' +
       '<div class="card"><div class="hd"><h3>Response Tracking</h3></div><div class="bd stack"><div class="muted small">Scans this Gmail inbox for investor replies to deal emails (matched by the deal ID in the subject), logs them as responses, and automatically opts out anyone who replies UNSUBSCRIBE.</div>' +
       f('RESPONSE_LOOKBACK_DAYS', 'Look back (days)', 'number') +
       '<div class="row">' + (st.autoTracking ? '<span class="tag" style="color:var(--accent-2)">Auto-tracking ON · every 15 min</span><button type="button" class="btn sm" data-act="autoTrack" data-val="off">Turn off</button>' : '<span class="tag">Auto-tracking off</span><button type="button" class="btn sm primary" data-act="autoTrack" data-val="on">Turn on</button>') +
@@ -1518,6 +1530,7 @@ VIEWS.settings = {
       '</div></div></form>';
   },
   mount() {
+    api('getScrubStatus').then(showScrub).catch(() => { const b = $('#scrubStatus'); if (b) b.textContent = ''; });
     $('#setForm').addEventListener('submit', async e => {
       e.preventDefault();
       try { S.settings = await api('saveSettings', formData(e.target)); toast('Settings saved.'); render(); } catch (err) { fail(err); }
@@ -1668,6 +1681,16 @@ const ACT = {
     } catch (e) { fail(e); el.disabled = false; }
   },
   skipTraceAll: async el => skipTraceCall(el, []),
+  cleanList: async el => {
+    const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spinner"></span> Cleaning…';
+    try {
+      const r = await api('cleanListNow');
+      const x = r.result;
+      toast((x.bounced ? x.bounced + ' bounced email' + (x.bounced === 1 ? '' : 's') + ' handled (' + (x.retrying || 0) + ' looking for a new email). ' : 'No new bounces. ') + ((x.removed || 0) + (x.optedOut || 0)) + ' investor' + ((x.removed || 0) + (x.optedOut || 0) === 1 ? '' : 's') + ' removed.');
+      showScrub(r.status); S.investors = await api('listInvestors');
+    } catch (e) { fail(e); }
+    el.disabled = false; el.innerHTML = old;
+  },
   menuToggle: () => document.body.classList.toggle('menu-open'),
   menuClose: () => document.body.classList.remove('menu-open'),
   skipDiag: async el => {

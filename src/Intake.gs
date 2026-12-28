@@ -159,12 +159,12 @@ function marketsIn_(text) {
 // ---------- intake context ----------
 
 var INTAKE_CTX_KEYS = ['id', 'email', 'phone', 'company', 'firstName', 'lastName', 'mailingAddress', 'status', 'notes', 'source',
-  'purchases', 'purchaseCount', 'lastPurchase', 'lastPurchaseAddress', 'recordRef'];
+  'purchases', 'purchaseCount', 'lastPurchase', 'lastPurchaseAddress', 'recordRef', 'badEmails'];
 
 function intakeCtx_() {
   // Only the columns intake needs (reading whole big sheets is what made runs slow).
   var table = readCols_(SHEET.INVESTORS, INTAKE_CTX_KEYS);
-  var ctx = { byEmail: {}, byKey: {}, refs: {}, pfKeys: {}, logs: [], adds: [], updates: {}, cur: null };
+  var ctx = { byEmail: {}, byKey: {}, refs: {}, pfKeys: {}, logs: [], adds: [], updates: {}, cur: null, supp: suppressionList_() };
   table.rows.forEach(function (r) {
     if (str_(r.email)) ctx.byEmail[lc_(r.email)] = r;
     var k = ownerKey_(r);
@@ -196,6 +196,12 @@ function addLead_(ctx, sourceLabel, lead, ref, details) {
     email: email, phone: str_(lead.phone), result: '', investorId: '', details: str_(details).slice(0, 500), ref: ref || ''
   };
   var key = ownerKey_(lead);
+  // the do-not-contact list: unsubscribed / bounced emails, and investors removed from public-records sources
+  if ((email && ctx.supp && ctx.supp.emails[email]) || (!email && key && ctx.supp && ctx.supp.keys[key])) {
+    log.result = 'Skipped — on the do-not-contact list (' + (ctx.supp.emails[email] || ctx.supp.keys[key]) + ')';
+    ctx.logs.push(log); cur.skipped++;
+    return 'skipped';
+  }
   if (!email && !key) {
     log.result = 'Skipped — no email or mailing address';
     ctx.logs.push(log); cur.skipped++;
@@ -212,7 +218,7 @@ function addLead_(ctx, sourceLabel, lead, ref, details) {
       f.purchases = lead.purchases; f.purchaseCount = lead.purchaseCount; f.lastPurchase = lead.lastPurchase;
       if (lead.lastPurchaseAddress) f.lastPurchaseAddress = lead.lastPurchaseAddress;
     }
-    if (email && !str_(existing.email)) f.email = email;
+    if (email && !str_(existing.email) && list_(existing.badEmails).indexOf(email) === -1) f.email = email;
     if (str_(lead.phone) && !str_(existing.phone)) f.phone = str_(lead.phone);
     if (Object.keys(f).length) {
       f.updated = new Date();

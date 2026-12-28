@@ -308,6 +308,15 @@ Each buyer waiting for review who has no email shows **TruePeopleSearch** and **
 
 Paste what you find into **+ Add email** (email and phone) and click **Save**. These sites don't allow automated searches, so the app never searches them on its own.
 
+### List cleaning: bounces and unsubscribes
+Settings → **List Cleaning** (on by default):
+* **Bounces:** after every send, Gmail's bounce notices are read every 15 minutes (when response tracking is on) and nightly. Only permanent failures count: address not found, unknown user, domain doesn't exist. Temporary problems such as a full mailbox are ignored. The buyer loses the bad email, which is remembered and never used again, and goes back to skip tracing and web search for a new one. Auto-approve re-activates them once one is found.
+* **Removal after 3 bad emails:** the limit is adjustable.
+* **Unsubscribes:** every night, investors who unsubscribed or asked to stop getting emails are removed. Replies like "unsubscribe", "remove me", "take me off your list", "stop emailing me" and "opt out" are all recognized.
+* **Do-not-contact list:** removed investors leave the Investors sheet and go to the **Removed Investors** sheet. No source, import, pull or manual add can bring that email back, and they are never emailed again. Investors removed from public-records sources aren't re-added by the daily buyer search either.
+* **Safe deletion:** rows are deleted only when no skip trace is running. Until then they're hidden and deleted on the next pass.
+* **Clean list now** runs everything at once.
+
 ### Paid skip tracing is off by default
 Public property records never include emails or phone numbers, so every automatic lookup is a paid service (DealMachine credits, BatchData or Perplexity). Paid skip tracing is **off** by default so no DealMachine credits are spent. Turn it on with **Use DealMachine credits** on the Skip Trace card. Connecting a DealMachine key never turns it on by itself. The per-buyer **Skip trace (1 credit)** button and **Test 5 buyers** still use credits when you click them.
 

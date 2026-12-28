@@ -482,7 +482,7 @@ function portfolioLeads_(ctx, howMany) {
   for (var i = 0; i < pool.length && added < perRun; i++) {
     if (runTimeLeft_() < 90000) { stoppedForTime = true; break; }   // leave time to save; the rest come next pull
     var p = pool[i], ref = 'PF:' + p.key;
-    if (ctx.refs[ref] || ctx.pfKeys[p.key]) continue;
+    if (ctx.refs[ref] || ctx.pfKeys[p.key] || (ctx.supp && ctx.supp.pf[p.key])) continue;   // already in your list, or removed earlier
     var lead = pfLead_(p);
     var k = ownerKey_(lead);
     if ((k && ctx.byKey[k]) || ctx.byKey['co|' + p.key]) { ctx.refs[ref] = true; skipped++; continue; }   // already in your list

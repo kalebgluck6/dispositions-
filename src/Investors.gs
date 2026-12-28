@@ -56,7 +56,7 @@ function cleanInvestorRow_(r) {
 
 function listInvestors() {
   requireRole_('Viewer');
-  return readTable_(SHEET.INVESTORS).rows.map(cleanInvestorRow_);
+  return readTable_(SHEET.INVESTORS).rows.filter(function (r) { return str_(r.status) !== REMOVED_STATUS; }).map(cleanInvestorRow_);
 }
 
 /** Creates or updates an investor. Emails are unique (case-insensitive). */
@@ -68,6 +68,10 @@ function saveInvestor(inv) {
       throw new Error(data.email ? 'Enter a valid email address.' : 'An email address is required (only buyers pending review may be saved without one).');
     }
     if (!data.firstName && !data.lastName && !data.company) throw new Error('Enter a name or company.');
+    if (data.email) {
+      var why = suppressionList_().emails[data.email];
+      if (why) throw new Error(data.email + ' is on the do-not-contact list (' + why + '). It can\'t be added again.');
+    }
     var table = readTable_(SHEET.INVESTORS);
     var dup = data.email && table.rows.filter(function (r) {
       return String(r.email).toLowerCase() === data.email && r.id !== inv.id;
@@ -159,7 +163,8 @@ function reviewBuyers(ids, status, tier) {
   requireRole_('Rep');
   if (['Active', 'Inactive', PENDING_REVIEW].indexOf(status) === -1) throw new Error('Unknown status.');
   var lock = LockService.getScriptLock(), locked = false;
-  try { locked = lock.tryLock(8000); } catch (e) { locked = false; }
+  try { locked = lock.tryLock(8000) || lock.tryLock(20000); } catch (e) { locked = false; }
+  if (!locked) throw new Error('The app is busy saving the latest buyer search. Please try again in a minute.');
   try {
     var t = headersOf_(SHEET.INVESTORS), sh = t.sheet, last = sh.getLastRow();
     var col = function (k) { return t.headers.indexOf(INVESTOR_MAP[k]) + 1; };

@@ -54,10 +54,12 @@ function passReasonOf_(text) {
   return 'Other';
 }
 
+var OPT_OUT_RE = /\b(unsubscribe|remove me|take me off|remove (me|my email|my name)? ?from (your|the) (list|mailing|emails?)|stop (emailing|sending|contacting|texting)( me)?|opt (me )?out|do not (email|contact|send)|don'?t (email|contact|send) me|no more emails|not interested in (receiving|getting) (these|your|emails))\b/i;
+
 function classifyReply_(subject, body) {
   var s = String(subject || '').replace(/^(re|fw|fwd)\s*:\s*/ig, '').trim();
   var b = String(body || '').toLowerCase();
-  if (/^unsubscribe\b/i.test(s) || /^\s*(unsubscribe|remove me|stop)\b/.test(b)) return 'Unsubscribe';
+  if (/^unsubscribe\b/i.test(s) || /^\s*(unsubscribe|remove me|stop)\b/.test(b) || OPT_OUT_RE.test(b.slice(0, 400))) return 'Unsubscribe';
   if (/^offer\b/i.test(s)) return 'Offer';
   if (/^pass\b/i.test(s)) return 'Not Interested';
   if (/^interested\b/i.test(s)) return 'Interested';
@@ -162,7 +164,9 @@ function scanInboxForResponses() {
     });
     Object.keys(touchedDeals).forEach(recountDeal_);
     setSetting_('LAST_INBOX_SCAN', new Date().toISOString());
-    return { found: newRows.length, unsubscribed: optOuts.length, offers: offersCreated, scannedAt: new Date().toISOString() };
+    var bounces = { bounced: 0 };
+    try { bounces = scrubBounces_(); } catch (e) { bounces = { bounced: 0, error: String(e.message || e) }; }
+    return { found: newRows.length, unsubscribed: optOuts.length, offers: offersCreated, bounced: bounces.bounced || 0, removed: bounces.removed || 0, scannedAt: new Date().toISOString() };
   });
 }
 

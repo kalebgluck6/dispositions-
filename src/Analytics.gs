@@ -238,6 +238,7 @@ function runNightly() {
         try { if (autoDistribute_(c.dealId, { mode: 'recovery' }, 'recovery', 'Automatic recovery')) out.recovered++; } catch (e) { /* skip deal */ }
       });
     }
+    try { out.listCleaning = cleanList_(); } catch (e) { out.listCleaning = { error: String(e.message || e) }; }
     setSetting_('LAST_NIGHTLY_RUN', new Date().toISOString());
     return out;
   });

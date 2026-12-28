@@ -136,7 +136,7 @@ function webTraceRun_(ids) {
     var json = pxFetch_({ query: webQueries_(inv), max_results: 10, country: 'US' });
     pxAddUsed_(1);
     out.searched++;
-    var found = webPickEmail_(json.results, inv);
+    var found = webPickEmail_(json.results, inv).filter(function (x) { return list_(inv.badEmails).indexOf(x.email) === -1; });
     var f = { webSearched: new Date(), updated: new Date() };
     if (found.length) {
       var dup = t.rows.filter(function (r) { return r.id !== inv.id && lc_(r.email) === found[0].email; })[0];

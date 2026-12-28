@@ -63,7 +63,7 @@ function parseAddress_(s) {
 /** Buyers that still need contact info, new buyers first. */
 /** Columns skip tracing reads (reading only these keeps big sheets fast). */
 var SKIP_KEYS = ['id', 'status', 'email', 'phone', 'optOut', 'tier', 'company', 'firstName', 'lastName', 'mailingAddress', 'lastPurchaseAddress',
-  'purchases', 'markets', 'recordRef', 'notes', 'skipTraced', 'skipTraceResult', 'webSearched'];
+  'purchases', 'markets', 'recordRef', 'notes', 'skipTraced', 'skipTraceResult', 'webSearched', 'badEmails'];
 function skipRows_() { return readCols_(SHEET.INVESTORS, SKIP_KEYS).rows; }
 
 function skipTraceCandidates_(ids) {
@@ -317,6 +317,8 @@ function skipTraceRun_(ids) {
       f.skipTraceResult = stale[inv.id] ? 'No match yet (DealMachine still shows the previous owner)' : 'No match';
     } else {
       out.found++;
+      var bad = list_(inv.badEmails);
+      r.emails = r.emails.filter(function (e) { return bad.indexOf(e) === -1; });   // never re-use an email that bounced
       if (r.emails.length) { f.email = r.emails[0]; out.emails++; }
       if (r.phones.length && !str_(inv.phone)) { f.phone = r.phones[0].n; out.phones++; }
       if (r.contact && str_(inv.company) && !str_(inv.firstName) && !str_(inv.lastName)) {

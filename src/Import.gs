@@ -122,6 +122,7 @@ function runImport(urlOrId, tabName, mapping, options) {
     var result = { added: 0, updated: 0, skipped: 0, invalid: [], duplicatesInFile: 0 };
     var toAppend = [];
     var seen = {};
+    var supp = suppressionList_();
     var get = function (row, f) { return mapping[f] === undefined || mapping[f] === null || mapping[f] === '' ? '' : str_(row[Number(mapping[f])]); };
 
     rows.forEach(function (row, i) {
@@ -133,6 +134,7 @@ function runImport(urlOrId, tabName, mapping, options) {
         return;
       }
       if (seen[email]) { result.duplicatesInFile++; return; }
+      if (supp.emails[email]) { result.skipped++; return; }   // on the do-not-contact list (unsubscribed / bounced)
       seen[email] = true;
 
       var first = get(row, 'firstName'), last = get(row, 'lastName');
